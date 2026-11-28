@@ -67,6 +67,9 @@ On the Steam Deck: copy the AppImage and your disc image (`.rvz` / `.iso`, any n
 same folder (or the disc into `~/Emulation/roms/gc`), make the AppImage executable, and add it
 to Steam as a non-Steam game. The first start on a Deck is fullscreen with the picture as wide
 as the screen. Settings, saves, states and logs live in `~/.local/share/Red Two/`.
+SteamOS keeps the CPU near its base clock unless a game asks for more, so Red Two asks for full
+speed while it runs (F1, DISPLAY -> PERFORMANCE, "Full CPU speed", on by default) and puts the old
+setting back when it quits; off, the busiest missions drop below 60 fps on a Deck.
 
 ## Building (macOS, Apple Silicon)
 
