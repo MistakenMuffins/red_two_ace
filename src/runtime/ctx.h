@@ -117,6 +117,12 @@ inline float bflt(u32 v) { return __builtin_bit_cast(float, v); }
 // Exact single->double conversion as the PowerPC load path does it (keeps SNaN payloads:
 // compilers copy integer data through lfs/stfs).
 inline double s2d(u32 x) {
+    // Normal numbers and zeros: the hardware conversion is exact and gives the same bits (the
+    // careful path below was ~20% of the game code's time on a Steam Deck: every lfs / psq_l).
+    // NaNs (payloads kept, signaling ones not quieted), infinities and denormals take that path.
+    const u32 e = x & 0x7F800000u;
+    if (e != 0x7F800000u && (e != 0 || (x & 0x7FFFFFu) == 0)) [[likely]]
+        return double(bflt(x));
     const u64 v = x;
     const u32 exp = (x >> 23) & 0xFF;
     const u32 frac = x & 0x7FFFFF;

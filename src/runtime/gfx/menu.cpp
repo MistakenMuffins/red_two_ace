@@ -49,6 +49,7 @@
 #include "../hw/musyx_dsp.h"
 #include "../mods.h"
 #include "../achievements.h"
+#include "../cpu_speed.h"
 #include "../discord.h"
 #include "../update.h"
 #include "../gyro.h"
@@ -1226,6 +1227,16 @@ void pageDisplay(settings::Settings& s) {
                   "A shader seen for the first time is drawn with a generic one while it compiles: no pop-in, but more "
                   "GPU work."))
         s_changed = s_display = true;
+    if (cpuspeed::available()) {  // (SteamOS)
+        const std::string help = "SteamOS keeps the CPU near its base clock unless a game asks for more, and the busiest "
+                                 "missions then drop below 60 fps on a Steam Deck. On: the CPU at full speed while the game "
+                                 "runs, as it was when the game quits. Uses more battery. Now: " +
+                                 cpuspeed::statusText() + ".";
+        if (toggleRow("Full CPU speed", s.fullCpuSpeed, help.c_str())) {
+            cpuspeed::apply(s.fullCpuSpeed);
+            s_changed = true;
+        }
+    }
 }
 
 void pageGameplay(settings::Settings& s) {

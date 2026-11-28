@@ -99,11 +99,18 @@ Array s_arrays[16];
 struct TexMap {
     bool dirty = true;
     u64 frame = ~0ull;  // frame the map was last sent
+    u32 tlutSlot = ~0u, tlutId = 0;  // a palette texture's Aurora palette slot and its object, as sent
 };
 TexMap s_tex[8];
 
 struct TlutLoad {
     u32 addr = 0, entries = 0;
+    // The palette's contents, hashed once after the load (bindTlut). The hardware copies a palette
+    // into TMEM when it is loaded: draws until the next load use that copy, so neither does memory
+    // changed since then count. Hashing at every draw cost the dock ~7 ms a frame on a Steam Deck
+    // (~7,500 draws, each binding its palettes again).
+    u64 hash = 0;
+    bool hashed = false;
 };
 std::unordered_map<u32, TlutLoad> s_tlutLoads;  // TMEM offset -> last load
 struct TlutSlot {
@@ -252,14 +259,24 @@ bool s_copyLog = false;  // R2_COPY_LOG: every display copy and where it lands
 // sync tokens and the CP's status and pointers: syncing there keeps memory the game reuses
 // afterwards (vertex arrays, textures) from being read late. R2_GX_THREAD=0 renders inline.
 bool s_gxThread = false;
+// The game thread's waits on Aurora (R2_FRAME_LOG): syncs and the time they took, and the time
+// beginning a frame took (Aurora waits there for a free frame slot)
+u64 s_syncs = 0, s_syncTb = 0, s_beginTb = 0;
 void gpSync() {
-    if (s_gxThread && s_inFrame) fifo::drain();
+    if (s_gxThread && s_inFrame) {
+        const u64 t0 = tbNow();
+        fifo::drain();
+        s_syncs++;
+        s_syncTb += tbNow() - t0;
+    }
 }
 
 void ensureFrame() {
     if (s_inFrame) return;
     pollEvents();
+    const u64 t0 = tbNow();
     s_inFrame = aurora_begin_frame();
+    s_beginTb += tbNow() - t0;
     if (s_inFrame && s_testClear) {
         aur(GX_AURORA_CLEAR);
         fifo::write_u8(0x0F);  // whole target, color, alpha, depth
@@ -347,12 +364,15 @@ void frameLog(u64 endStart, u64 endDone) {
     if (endDone - windowStart >= u64(secs == 1 ? 10 : secs) * kTbClock) {
         auto ms = [](u64 tb) { return double(tb) * 1000.0 / double(kTbClock); };
         logf("frame", "%llu frames (%.1f fps), %llu over 1.5 periods, longest %.2f ms; end of frame avg %.2f max %.2f ms; "
-             "%llu draws/frame (max %llu); largest frame: verts %u KiB, indices %u KiB, uniforms %u KiB, storage %u KiB",
+             "%llu draws/frame (max %llu); largest frame: verts %u KiB, indices %u KiB, uniforms %u KiB, storage %u KiB; "
+             "waits on Aurora a frame: %.1f syncs %.2f ms, frame start %.2f ms",
              (unsigned long long)frames, double(frames) * double(kTbClock) / double(endDone - windowStart),
              (unsigned long long)over, ms(maxInterval), ms(endSum) / double(frames), ms(endMax),
              (unsigned long long)(drawsSum / frames), (unsigned long long)drawsMax, vertMax >> 10, idxMax >> 10,
-             uniMax >> 10, storMax >> 10);
+             uniMax >> 10, storMax >> 10, double(s_syncs) / double(frames), ms(s_syncTb) / double(frames),
+             ms(s_beginTb) / double(frames));
         windowStart = endDone;
+        s_syncs = s_syncTb = s_beginTb = 0;
         frames = over = maxInterval = endSum = endMax = drawsSum = drawsMax = 0;
         vertMax = idxMax = uniMax = storMax = 0;
     }
@@ -481,22 +501,20 @@ void prepareArrays(const u8* p) {
 u32 texRegBase(u32 map) { return map < 4 ? 0x80 + map : 0xA0 + (map - 4); }
 bool isPalette(u32 fmt) { return fmt == 8 || fmt == 9 || fmt == 10; }
 
-u64 hashBytes(const u8* p, u32 n) {
-    u64 h = 1469598103934665603ull;  // FNV-1a (palettes are at most 512 bytes)
-    for (u32 i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
-    return h;
-}
-
 // Bind the palette the texture names (TX_SETTLUT: TMEM offset + format) to an Aurora slot.
 u32 bindTlut(u32 tlutReg) {
     const u32 tmem = tlutReg & 0x3FF, fmt = (tlutReg >> 10) & 3;
     auto it = s_tlutLoads.find(tmem);
     if (it == s_tlutLoads.end()) return 0;
-    const TlutLoad& ld = it->second;
+    TlutLoad& ld = it->second;
     const u32 bytes = ld.entries * 2;
     const u8* src = physPtr(ld.addr, bytes);
     if (!src) return 0;
-    const u64 key = hashBytes(src, bytes) ^ (u64(fmt) << 60) ^ (u64(ld.entries) << 40);
+    if (!ld.hashed) {  // (once a load; see TlutLoad)
+        ld.hash = XXH3_64bits(src, bytes);
+        ld.hashed = true;
+    }
+    const u64 key = ld.hash ^ (u64(fmt) << 60) ^ (u64(ld.entries) << 40);
     u32& id = s_tlutIds[key];
     if (!id) id = s_nextTlutId++;
     u32 slot = 0;
@@ -608,14 +626,21 @@ void prepareTextures() {
         const u32 image0 = s_bp[base + 0x08];
         const u32 fmt = (image0 >> 20) & 0xF;
         // re-sent when the registers change, once a frame (contents may change behind
-        // unchanged registers: movies, render targets), and for palettes
-        if (!t.dirty && t.frame == s_frames && !isPalette(fmt)) continue;
+        // unchanged registers: movies, render targets), and for palettes when the palette bound
+        // to them changed (a new load, or its Aurora slot taken by another's)
+        const bool pal = isPalette(fmt);
+        if (!t.dirty && t.frame == s_frames && !pal) continue;
+        const u32 addr = (image3 & 0x1FFFFF) << 5;
+        u8* host = addr ? physPtr(addr, 32) : nullptr;
+        // (bound only for a texture there: binding takes one of Aurora's 16 palette slots)
+        const u32 tlut = pal && host ? bindTlut(tlutReg) : 0;
+        if (!t.dirty && t.frame == s_frames && tlut == t.tlutSlot && s_tlutSlots[tlut].id == t.tlutId) continue;
         t.dirty = false;
         t.frame = s_frames;
-        const u32 addr = (image3 & 0x1FFFFF) << 5;
+        t.tlutSlot = tlut;
+        t.tlutId = pal && host ? s_tlutSlots[tlut].id : 0;
         if (!addr) continue;
         const u32 w = (image0 & 0x3FF) + 1, h = ((image0 >> 10) & 0x3FF) + 1;
-        u8* host = physPtr(addr, 32);
         if (!host) continue;
         if (const auto it = s_copyDests.find(addr); it != s_copyDests.end() && it->second.checked != s_frames) {
             it->second.checked = s_frames;
@@ -640,7 +665,6 @@ void prepareTextures() {
         const u32 mode0 = s_bp[base + 0x00], mode1 = s_bp[base + 0x04];
         const u32 minFilter = (mode0 >> 5) & 7;
         const bool mips = (minFilter == 1 || minFilter == 2 || minFilter == 5 || minFilter == 6) && ((mode1 >> 8) & 0xFF) > 0;
-        const u32 tlut = isPalette(fmt) ? bindTlut(tlutReg) : 0;
         static const bool logTex = envFlag("R2_TEX_LOG");
         if (logTex) {
             // with Dolphin's replacement name (tex1_<w>x<h>[_m]_<XXH64 of level 0>[_<palette>]_<fmt>)
