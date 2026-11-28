@@ -63,6 +63,7 @@ static long gettid() {  // (macOS has no gettid: the thread's system-wide id)
 #include "hw/gx_fifo.h"
 #include "mods.h"
 #include "achievements.h"
+#include "cpu_speed.h"
 #include "discord.h"
 #include "runtime.h"
 #include "update.h"
@@ -202,6 +203,7 @@ void fatal(const char* fmt, ...) {
 // threads may hold locks, which can leave a dead, unclosable window behind.
 void quit(int code) {
     fflush(stdout);
+    rt::cpuspeed::restore(false);  // (SteamOS: the CPU governor found at start)
     fflush(stderr);
     mirrorCatchUp();
 #ifdef _WIN32
@@ -332,6 +334,7 @@ void restartGame(bool toLauncher) {
         closedir(d);
         for (int fd : close) ::close(fd);
     }
+    rt::cpuspeed::restore(true);  // (the new image gives the CPU governor back when it quits)
     // the new image's stderr: the parent's pipe again (it mirrors its own new log), not this log
     if (s_mirrorOut >= 0) {
         mirrorCatchUp();
@@ -1209,6 +1212,7 @@ int main(int argc, char** argv) {
     mods::codesInit();  // cheat codes (codes.ini), applied every retrace
     rt::update::init();  // a newer release on GitHub? (setting check_updates; a worker thread)
     rt::discord::init();  // Discord Rich Presence (setting discord_presence; a worker thread)
+    rt::cpuspeed::init();  // SteamOS: full CPU speed while the game runs (setting full_cpu_speed)
     viSetRateHz(frameRateHz());  // (no window yet: the setting; gfx::init applies V-Sync's)
     profilerStart();
     diagStart();  // stall reports and perf lines in the log (profiler.cpp)

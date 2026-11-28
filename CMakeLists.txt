@@ -205,6 +205,7 @@ set(R2_RUNTIME_SOURCES
     src/runtime/ra_web_login.cpp
     src/runtime/http.cpp
     src/runtime/update.cpp
+    src/runtime/cpu_speed.cpp
     src/runtime/discord.cpp)
 if(ANDROID)
     add_library(red_two SHARED ${R2_RUNTIME_SOURCES})
