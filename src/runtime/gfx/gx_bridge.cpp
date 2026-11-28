@@ -30,6 +30,7 @@
 #include <dolphin/gx/GXCommandList.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bitset>
 #include <cmath>
 #include <cstdio>
@@ -38,6 +39,7 @@
 #include <filesystem>
 #include <string>
 #include <initializer_list>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -262,7 +264,12 @@ bool s_gxThread = false;
 // The game thread's waits on Aurora (R2_FRAME_LOG): syncs and the time they took, and the time
 // beginning a frame took (Aurora waits there for a free frame slot)
 u64 s_syncs = 0, s_syncTb = 0, s_beginTb = 0;
+// The GX worker (after onCommand): the bridge's work for most commands on a thread of its own.
+// workerDrain: the game thread waits until it has handled every command handed over so far.
+void workerDrain();
+u64 s_workerWaits = 0, s_workerWaitTb = 0;  // those waits (R2_FRAME_LOG)
 void gpSync() {
+    workerDrain();  // (the bridge first: commands it still holds have not reached Aurora)
     if (s_gxThread && s_inFrame) {
         const u64 t0 = tbNow();
         fifo::drain();
@@ -365,14 +372,14 @@ void frameLog(u64 endStart, u64 endDone) {
         auto ms = [](u64 tb) { return double(tb) * 1000.0 / double(kTbClock); };
         logf("frame", "%llu frames (%.1f fps), %llu over 1.5 periods, longest %.2f ms; end of frame avg %.2f max %.2f ms; "
              "%llu draws/frame (max %llu); largest frame: verts %u KiB, indices %u KiB, uniforms %u KiB, storage %u KiB; "
-             "waits on Aurora a frame: %.1f syncs %.2f ms, frame start %.2f ms",
+             "waits on Aurora a frame: %.1f syncs %.2f ms, frame start %.2f ms; on the GX worker: %.1f waits %.2f ms",
              (unsigned long long)frames, double(frames) * double(kTbClock) / double(endDone - windowStart),
              (unsigned long long)over, ms(maxInterval), ms(endSum) / double(frames), ms(endMax),
              (unsigned long long)(drawsSum / frames), (unsigned long long)drawsMax, vertMax >> 10, idxMax >> 10,
              uniMax >> 10, storMax >> 10, double(s_syncs) / double(frames), ms(s_syncTb) / double(frames),
-             ms(s_beginTb) / double(frames));
+             ms(s_beginTb) / double(frames), double(s_workerWaits) / double(frames), ms(s_workerWaitTb) / double(frames));
         windowStart = endDone;
-        s_syncs = s_syncTb = s_beginTb = 0;
+        s_syncs = s_syncTb = s_beginTb = s_workerWaits = s_workerWaitTb = 0;
         frames = over = maxInterval = endSum = endMax = drawsSum = drawsMax = 0;
         vertMax = idxMax = uniMax = storMax = 0;
     }
@@ -1547,6 +1554,7 @@ double retraceHz() {
 
 void setMenuTiling(bool on) {
     if (on == s_menuTiling) return;
+    workerDrain();  // (its draws read these)
     s_menuTiling = on;
     s_tileTex.clear();
     s_tileRun.clear();
@@ -1844,6 +1852,166 @@ void logCallback(AuroraLogLevel level, const char* module, const char* message, 
     if (level == LOG_FATAL) fatal("Aurora: %.*s", int(len), message);
 }
 
+// --- the GX worker --------------------------------------------------------------------------
+// onCommand for most commands on a thread of its own: the bridge's per-command work (register
+// shadows, a draw's arrays and textures, writing Aurora's FIFO) was ~20% of the game thread in
+// Battle of Hoth's flight on a Steam Deck, where that thread is the limit. The game thread keeps
+// the CP model (gx_fifo.cpp) and copies each command into a ring; the worker takes them in order.
+// The rest runs on the game thread once the worker has handled everything before it
+// (workerDrain), because it reaches outside the bridge or the game waits on it:
+// - the first command of a frame (ensureFrame: Aurora's frame, SDL's events),
+// - EFB copies (presentation, the VI, the menu at the end of a frame),
+// - draw done and draw sync tokens (the game may reuse the memory behind earlier draws),
+// - commands too long for the ring.
+// gpSync drains it too (CP reads, save states), as do the few calls into the bridge from outside
+// that change what the worker reads (setMenuTiling, save states). Guest memory the worker reads
+// (textures, palettes, indexed loads) it reads a little later than the game issued the command, as
+// the GPU did; the game waits for the GPU through the points above before reusing it.
+// R2_GX_WORKER=0: no worker (every command on the game thread, as before).
+constexpr u64 kRingBytes = 16ull << 20;
+constexpr u32 kRingWrap = 0xFFFFFFFFu;  // a record's length: the rest of the ring is padding
+u8* s_ring = nullptr;
+bool s_workerOn = false;
+// Each on a cache line of its own: the game thread writes the head for every command, the worker
+// the done count for every command (sharing a line, they bounced between the cores each time).
+alignas(64) std::atomic<u64> s_ringHead{0};  // bytes the game thread has written (records: u32 length, u32 0, bytes)
+alignas(64) std::atomic<u64> s_ringDone{0};  // bytes the worker has handled
+alignas(64) std::atomic<bool> s_workerAsleep{false};
+alignas(64) u64 s_doneSeen = 0;  // (game thread) the done count as last read: room known without reading it
+thread_local bool t_onWorker = false;
+
+inline void cpuRelax() {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+void workerLoop() {
+    t_onWorker = true;
+    u64 t = 0;
+    for (;;) {
+        u64 h = s_ringHead.load(std::memory_order_acquire);
+        if (t == h) {
+            for (int i = 0; i < 1000 && t == h; i++) {  // (some microseconds before sleeping)
+                cpuRelax();
+                h = s_ringHead.load(std::memory_order_acquire);
+            }
+            if (t == h) {
+                // The game thread publishes a command with a plain store and wakes the worker if it
+                // sees it asleep; a command published as it fell asleep waits for the next one or
+                // for workerDrain, which wakes it (nothing needs a command handled before a drain).
+                s_workerAsleep.store(true);
+                if (s_ringHead.load() == t) s_ringHead.wait(t);
+                s_workerAsleep.store(false, std::memory_order_relaxed);
+                continue;
+            }
+        }
+        while (t != h) {
+            const u64 off = t % kRingBytes;
+            u32 len;
+            memcpy(&len, s_ring + off, 4);
+            if (len == kRingWrap) {
+                t += kRingBytes - off;
+            } else {
+                onCommand(s_ring + off + 8, len);
+                t += (8 + u64(len) + 7) & ~7ull;
+            }
+            s_ringDone.store(t, std::memory_order_release);
+        }
+    }
+}
+
+// Waits until the worker has handled every command handed over (it never sleeps with any left).
+// Short: a few per frame, at the end of what the game issued since the last.
+void workerDrain() {
+    if (!s_workerOn || t_onWorker) return;
+    const u64 h = s_ringHead.load(std::memory_order_relaxed);
+    if (s_ringDone.load(std::memory_order_acquire) == h) return;
+    const u64 t0 = tbNow();
+    s_ringHead.notify_one();  // (it may have fallen asleep as the last command came)
+    for (u32 i = 0; s_ringDone.load(std::memory_order_acquire) != h; i++) {
+        if (i < 4000) {
+            cpuRelax();
+        } else {
+            if ((i & 63) == 0) s_ringHead.notify_one();
+            std::this_thread::yield();
+        }
+    }
+    s_doneSeen = h;
+    s_workerWaits++;
+    s_workerWaitTb += tbNow() - t0;
+}
+
+void workerPush(const u8* p, u32 len) {
+    const u64 rec = (8 + u64(len) + 7) & ~7ull;
+    u64 h = s_ringHead.load(std::memory_order_relaxed);
+    const u64 off = h % kRingBytes;
+    const u64 pad = off + rec > kRingBytes ? kRingBytes - off : 0;
+    // room: the worker's handled bytes are free again (a full ring waits for it); its done count is
+    // read only when the last one read leaves too little
+    if (h + pad + rec - s_doneSeen > kRingBytes) {
+        for (u32 i = 0; h + pad + rec - (s_doneSeen = s_ringDone.load(std::memory_order_acquire)) > kRingBytes; i++) {
+            if (i < 4000) {
+                cpuRelax();
+            } else {
+                if ((i & 63) == 0) s_ringHead.notify_one();
+                std::this_thread::yield();
+            }
+        }
+    }
+    u64 at = off;
+    if (pad) {
+        memcpy(s_ring + off, &kRingWrap, 4);
+        at = 0;
+    }
+    const u32 head[2] = {len, 0};
+    memcpy(s_ring + at, head, 8);
+    memcpy(s_ring + at + 8, p, len);
+    s_ringHead.store(h + pad + rec, std::memory_order_release);
+    if (s_workerAsleep.load(std::memory_order_relaxed)) s_ringHead.notify_one();
+}
+
+// What must run on the game thread (see above): EFB copies, draw done, draw sync tokens
+bool gameThreadCommand(const u8* p, u32 len) {
+    if (p[0] != 0x61 || len < 5) return false;
+    const u8 reg = p[1];
+    return reg == 0x52 || reg == 0x45 || reg == 0x47 || reg == 0x48;
+}
+
+// gx_fifo.cpp's sink: each command the CP model takes from the FIFO or a display list
+void commandSink(const u8* p, u32 len) {
+    if (!s_workerOn || !s_inFrame || len > kRingBytes / 4 || gameThreadCommand(p, len)) {
+        workerDrain();
+        onCommand(p, len);
+        return;
+    }
+    workerPush(p, len);
+}
+
+void workerStart() {
+    const char* env = getenv("R2_GX_WORKER");
+    const unsigned threads = std::thread::hardware_concurrency();
+    if (env && *env == '0') {
+        logf("gfx", "GX worker off (R2_GX_WORKER=0): the bridge runs on the game thread");
+        return;
+    }
+    if (!s_gxThread || threads < 4) {
+        logf("gfx", "GX worker off (%s)", !s_gxThread ? "Aurora renders inline" : "fewer than 4 hardware threads");
+        return;
+    }
+    s_ring = new u8[kRingBytes];
+    s_workerOn = true;
+    std::thread([] {
+#if defined(__linux__)
+        pthread_setname_np(pthread_self(), "GX worker");
+#endif
+        workerLoop();
+    }).detach();
+    logf("gfx", "GX worker on: the bridge's work for most commands on a thread of its own (R2_GX_WORKER=0: off)");
+}
+
 }  // namespace
 
 bool init(int argc, char** argv, std::string& disc, const std::string& discNote) {
@@ -1971,7 +2139,8 @@ bool init(int argc, char** argv, std::string& disc, const std::string& discNote)
     }
     precompileShaders();
     s_enabled = true;
-    gxSetSink(onCommand);
+    workerStart();
+    gxSetSink(commandSink);
     gxSetSyncHook(gpSync);
     return true;
 }
@@ -2015,8 +2184,12 @@ void vblank() {
     hotkeys::tick();  // (before the game's input: a hotkey's buttons are muted for it)
     input::poll();
     // Keep the window responsive (and closable) while the game is not presenting: loading
-    // screens, or a frame that never ends. Polling only reads SDL events, so it is safe mid-frame.
-    if (tbNow() - s_lastPollTb > kTbClock / 10) pollEvents();
+    // screens, or a frame that never ends. Polling only reads SDL events, so it is safe mid-frame
+    // (with the GX worker idle: a resize reaches Aurora).
+    if (tbNow() - s_lastPollTb > kTbClock / 10) {
+        workerDrain();
+        pollEvents();
+    }
 }
 
 u64 frames() { return s_frames; }
@@ -2068,6 +2241,7 @@ bool replayedBp(u32 reg) {
 void gpuDrain() { gpSync(); }
 
 void bridgeSaveState(state::Writer& w) {
+    workerDrain();  // (the shadows as the commands so far left them)
     w.section("GFX ");
     w.pod(s_bp);
     w.pod(s_bpValid);
@@ -2084,6 +2258,7 @@ void bridgeSaveState(state::Writer& w) {
 }
 
 void bridgeLoadState(state::Reader& r) {
+    workerDrain();
     r.section("GFX ");
     r.pod(s_bp);
     r.pod(s_bpValid);
@@ -2102,6 +2277,7 @@ void bridgeLoadState(state::Reader& r) {
 
 void bridgeAfterLoad() {
     if (!s_enabled) return;
+    workerDrain();  // (the replay below runs here, on the game thread)
     const u32 mask = s_bpMask;
     std::vector<u8> cmd;
     auto put32 = [&](u32 v) {
