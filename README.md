@@ -1,6 +1,9 @@
 # Red Two x AceLoader
 <img width="1920" height="1080" alt="acesplash" src="https://github.com/user-attachments/assets/e8f59e9d-ec43-4f0b-8045-8797fe2db0c9" />
 
+## TEASER
+https://github.com/user-attachments/assets/5ffd2e2a-2a2e-44c0-86bf-edc597b5c267
+
 ## What is this?
 **AceLoader**, is my fork and version on Red Two's recomp project. **AceLoader**, is a 2 part project. The first part, is a built in Modding API. 
 
