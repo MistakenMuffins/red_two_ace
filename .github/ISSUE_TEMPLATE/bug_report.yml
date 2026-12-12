@@ -39,6 +39,10 @@ body:
       options:
         - USA (GSWE64)
         - Europe (GSWP64)
+        - France (GSWF64)
+        - Germany (GSWD64)
+        - Italy (GSWI64)
+        - Spain (GSWS64)
         - Japan (GSWJ13)
     validations:
       required: true
@@ -96,7 +100,7 @@ body:
     attributes:
       label: Before you send it
       options:
-        - label: I'm playing my own disc image of the game (USA, European or Japanese release, revision 0)
+        - label: I'm playing my own disc image of the game (any release, revision 0)
           required: true
         - label: The log I attached is from the play session where the problem happened, not from a later start of Red Two (I checked its date and time)
           required: true

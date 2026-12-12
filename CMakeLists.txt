@@ -50,11 +50,12 @@ foreach(_c orig/GSWE64/sys/main.dol orig/GSWE64.iso orig/GSWE64.rvz)
     endif()
 endforeach()
 set(R2_DOL "${_r2_dol_default}" CACHE FILEPATH "main.dol or disc image of Star Wars: Rogue Leader (GSWE64)")
-# The other releases (Europe GSWP64, Japan GSWJ13, Spain GSWS64): each one whose main.dol or disc image is found
-# is recompiled into the program too, and the disc the player starts decides which one runs
+# The other releases (Europe GSWP64, France GSWF64, Germany GSWD64, Italy GSWI64, Spain GSWS64, Japan
+# GSWJ13): each one whose main.dol or disc image is found is recompiled into the program too, and
+# the disc the player starts decides which one runs
 # (config/<ID>/addrmap.txt translates the USA addresses the port uses; tools/region_match.py).
 # Empty: not built in (that disc is then refused with a message).
-set(R2_REGIONS_OTHER GSWP64 GSWJ13 GSWS64)
+set(R2_REGIONS_OTHER GSWP64 GSWF64 GSWD64 GSWI64 GSWS64 GSWJ13)
 foreach(_id ${R2_REGIONS_OTHER})
     set(_r2_def "")
     foreach(_c orig/${_id}/sys/main.dol orig/${_id}.iso orig/${_id}.rvz)
@@ -171,9 +172,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     set(_r2_cet -fcf-protection=none)
 endif()
 if(MSVC)
-    # clang-cl: generated code is huge and full of labels
+    # clang-cl: generated code is huge and full of labels. Its debug information holds function names
+    # and line numbers only (all the stall and crash reports read), lines of inlined helpers counted
+    # to the generated line that uses them: with everything the PDB in the download grew by ~150 MB
+    # a release of the game, now by ~10.
     target_compile_options(r2game PRIVATE /O2 -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable
-        -fno-strict-aliasing /GS-)
+        -fno-strict-aliasing /GS- /clang:-gline-tables-only /clang:-gno-inline-line-tables)
 elseif(ANDROID OR APPLE)
     # Android and macOS (AArch64, position-independent): no stack protector either (as below)
     target_compile_options(r2game PRIVATE -O2 -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable

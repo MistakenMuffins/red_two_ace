@@ -24,8 +24,11 @@
         "ids": [
           "GSWE64",
           "GSWP64",
-          "GSWJ13",
-          "GSWS64"
+          "GSWF64",
+          "GSWD64",
+          "GSWI64",
+          "GSWS64",
+          "GSWJ13"
         ]
       }
     }
@@ -1409,7 +1412,7 @@
     {
       "id": "saves",
       "label": "Memory card",
-      "help": "The game's saves: GSWE64_A.raw for the USA disc, GSWP64_A.raw, GSWJ13_A.raw and GSWS64_A.raw for the European, Japanese and Spanish ones. Dolphin and Nintendont .raw cards work here too.",
+      "help": "The game's saves: GSWE64_A.raw for the USA disc; the other discs' cards start with their own ID (GSWP64_A.raw for the European one). Dolphin and Nintendont .raw cards work here too.",
       "open": "saves"
     },
     {
@@ -1427,7 +1430,7 @@
     {
       "id": "textures",
       "label": "Texture packs",
-      "help": "Dolphin texture packs for this game: their GSWE64 (or GSWP64, GSWJ13, GSWS64, GSW) folder goes here.",
+      "help": "Dolphin texture packs for this game: their GSWE64 (or another release's ID, or GSW) folder goes here.",
       "open": "textures"
     },
     {

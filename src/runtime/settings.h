@@ -39,9 +39,9 @@ enum class StickCurve : int { Smooth = 0, Linear, GameCube, Count };
 // speakers=auto|stereo|5.1|7.1
 enum class Speakers : int { Auto = 0, Stereo, Surround51, Surround71, Count };
 
-// The game's text on the European, Japanese and Spanish discs (hle_game.cpp hle_TextLoad): they are one
-// build holding all seven text sets and pick one with a constant (the UK disc GSWP64 British, the
-// Japanese GSWJ13 Japanese, the Spanish GSWS64 Spanish); Disc keeps it. The USA disc has English only. settings.ini:
+// The game's text on every disc but the USA one (hle_game.cpp hle_TextLoad): they are one build
+// holding all seven text sets and pick one with a constant (the European disc British English, the
+// others their own: ReleaseInfo::text); Disc keeps it. The USA disc has English only. settings.ini:
 // game_language=disc|english|british|french|german|italian|spanish|japanese
 enum class GameLanguage : int { Disc = 0, English, British, French, German, Italian, Spanish, Japanese, Count };
 

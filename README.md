@@ -9,9 +9,10 @@ A static recompilation of **Star Wars: Rogue Squadron II – Rogue Leader** (Gam
 
 The game's own PowerPC code is translated to C++ ahead of time and runs on a native runtime
 that stands in for the console's hardware. **No game data is included**: you need your own disc
-image of the game, for the downloads as for your own build: the USA release (`GSWE64`), the
-European one (`GSWP64`), the Japanese one (`GSWJ13`) or the Spanish one (`GSWS64`), revision 0. The disc you start decides which
-one runs; each keeps its own memory card and save states.
+image of the game, for the downloads as for your own build, revision 0 of any release: USA
+(`GSWE64`), Europe (`GSWP64`), France (`GSWF64`), Germany (`GSWD64`), Italy (`GSWI64`), Spain
+(`GSWS64`) or Japan (`GSWJ13`). The disc you start decides which one runs; each keeps its own
+memory card and save states.
 
 **Downloads**: Windows (zip), Linux / Steam Deck (AppImage), macOS (Apple Silicon, zip) and
 Android (APK, experimental) builds are on the [Releases](../../releases) page. They contain the game's code in recompiled form, none of its data:
@@ -26,15 +27,15 @@ For older processors there is a **compat** download (`-windows-x64-compat.zip`),
 which updates itself from the compat downloads.
 
 **RecompLauncher.** The Windows zip and the Linux AppImage carry a `recomplauncher.json`, so
-[RecompLauncher](https://recomplauncher.com) can set Red Two up: it asks for your disc image (USA,
-Europe or Japan), checks it (another game or revision is named as such), and Play goes straight
+[RecompLauncher](https://recomplauncher.com) can set Red Two up: it asks for your disc image (any
+release), checks it (another game or revision is named as such), and Play goes straight
 into the game. Its page for the game has Red Two's settings (cheats under Show Advanced Options),
 backs up the memory card and opens the log and texture pack folders. Big Picture starts the game
 fullscreen. Started from it, Red Two keeps everything of yours (settings, the memory card, save
 states, logs, texture packs, the shader cache) in the game's `recompdata` folder, which
 RecompLauncher keeps through updates, and leaves updates to it. A copy started without
-RecompLauncher uses its own `user` folder: copy the memory card (`saves/GSWE64_A.raw`, or
-`GSWP64_A.raw` / `GSWJ13_A.raw` / `GSWS64_A.raw`) over to bring your saves along.
+RecompLauncher uses its own `user` folder: copy the memory card (`saves/GSWE64_A.raw`; other
+discs' cards start with their own ID) over to bring your saves along.
 
 > Status: playable on Windows, Linux (also packaged as an AppImage for the Steam Deck) and macOS;
 > the Android build is experimental (see below):
@@ -59,13 +60,11 @@ Leader image next to the program or in the user folder (the USA one first), else
 for it.
 
 The build recompiles the USA disc (required: `-Disc`, or `orig\GSWE64.iso` / `.rvz`, or
-`orig\GSWE64\sys\main.dol`) and, when it finds them, the European, Japanese and Spanish ones too:
-`orig\GSWP64.iso` / `.rvz` or `orig\GSWP64\sys\main.dol`, the same for `GSWJ13` and `GSWS64`, or
-CMake's `R2_DOL_GSWP64` / `R2_DOL_GSWJ13` / `R2_DOL_GSWS64`. A disc that was not built in is refused
-with a message. `config/GSWE64` names the game's functions; `config/GSWP64`, `config/GSWJ13` and
-`config/GSWS64` translate those
-addresses to the other releases (`tools/region_match.py update <ID> ...` writes their
-`addrmap.txt`).
+`orig\GSWE64\sys\main.dol`) and every other release it finds: `orig\GSWP64.iso` / `.rvz`,
+`orig\GSWP64\sys\main.dol` or CMake's `R2_DOL_GSWP64`, and the same for `GSWF64`, `GSWD64`,
+`GSWI64`, `GSWS64` and `GSWJ13`. A disc that was not built in is refused with a message.
+`config/GSWE64` names the game's functions; the other `config/<ID>` folders translate those
+addresses to their release (`tools/region_match.py update <ID> ...` writes their `addrmap.txt`).
 `tools\rvz.py` (Python + libzstd) can still extract a disc or convert it to ISO.
 
 The code generated from your disc ends up in `build/` and is yours alone: never share it.
@@ -138,11 +137,12 @@ version is out and opens its page; install the new APK over the old one.
   (F1 or Back) has the same switch and "Back to launcher". `--launcher` / `--no-launcher` override
   the setting for one start. A reset from the menu goes straight back into the game. Buy Me a
   Coffee (above Quit to desktop) opens the port's support page in your browser.
-- **European, Japanese and Spanish discs**: the European and Spanish discs ask at start whether
-  to play at 60 Hz, as on a PAL console set to 60 Hz; Red Two answers Yes at once, the mode it is
-  made for. All three carry the game's text in seven languages: F1 > GAME > Text language picks
-  another than the disc's own (British English on the UK disc, Japanese on the Japanese one, Spanish
-  on the Spanish one); speech stays as recorded (the Spanish disc has the Spanish voices).
+- **Discs and languages**: every disc but the USA one carries the game's text in seven languages
+  and shows its own (the European disc British English); F1 > GAME > Text language picks another.
+  Speech stays as the disc has it: French, German, Spanish and Japanese discs have their own voices,
+  the Italian one has the English voices of the European disc. The European, French, German, Italian
+  and Spanish discs ask at start whether to play at 60 Hz; Red Two answers Yes at once, the mode it
+  is made for.
 - Gamepads work through SDL (with rumble), also while the window is in the background. On an
   Xbox-style pad the face buttons follow the GameCube positions: A = A (fire), X (left) = B,
   B (right) = X, Y = Y; LT/RT = L/R (throttle and brake), LB and RB = Z (hold with the stick to roll),
@@ -264,15 +264,15 @@ version is out and opens its page; install the new APK over the old one.
   opens the menu. States live in the user folder's `states` and also load after a restart, but
   only into the same build of Red Two (a rebuild makes them "OLD"). The memory card is not part
   of a state: loading one does not undo the game's own saves.
-- Saves go to the user folder's `saves/GSWE64_A.raw` (slot A; `GSWP64_A.raw` for the European
-  disc, `GSWJ13_A.raw` for the Japanese one, `GSWS64_A.raw` for the Spanish one; a new card comes formatted and the game makes its save
-  at the first start without asking). A
+- Saves go to the user folder's `saves/GSWE64_A.raw` (slot A; the other discs' cards start with
+  their own ID, e.g. `GSWP64_A.raw` for the European disc; a new card comes formatted and the game
+  makes its save at the first start without asking). A
   `.raw` card from Dolphin or Nintendont can be copied there as it is, whatever its size (59 to
   2043 blocks). `R2_CARD_A=<path>` uses another card image.
 - **Mods** (F1, MODS tab): texture packs in Dolphin's format go in the user folder's
-  `textures\` (a `GSWE64` folder inside, exactly as in Dolphin's `Load\Textures`; `GSWP64`,
-  `GSWJ13`, `GSWS64` and `GSW` folders load too, whichever disc runs, since packs match the game's textures
-  by their contents; `.dds` and `.png`, mip files and wildcards work), or stay wherever you unpacked
+  `textures\` (a `GSWE64` folder inside, exactly as in Dolphin's `Load\Textures`; folders named
+  after the other releases' IDs and `GSW` load too, whichever disc runs, since packs match the game's
+  textures by their contents; `.dds` and `.png`, mip files and wildcards work), or stay wherever you unpacked
   them: MODS -> Texture pack folder opens a folder browser (d-pad / stick, A opens, X goes up, B
   back) - pick the pack's folder (the one holding `GSWE64`, or `GSWE64` itself), e.g. in Downloads
   or on an SD card. The Texture pack folder row shows how many textures loaded from it, and says
@@ -280,8 +280,8 @@ version is out and opens its page; install the new APK over the old one.
   FROM DOLPHIN rows are only about copying things from Dolphin. Back + D-pad up (F9) turns the
   texture packs off and on again at once, to compare (rebindable in Controls). Gecko / Action
   Replay codes and
-  patches go in the user folder's `codes.ini` (Dolphin's GameSettings format; `codes_GSWP64.ini`,
-  `codes_GSWJ13.ini` and `codes_GSWS64.ini` for the European, Japanese and Spanish discs, whose memory differs) and can be switched
+  patches go in the user folder's `codes.ini` (Dolphin's GameSettings format; `codes_<ID>.ini`,
+  e.g. `codes_GSWP64.ini`, for every disc but the USA one, as their memory differs) and can be switched
   in the menu. The game is recompiled ahead of time, so codes that change its code (Gecko C2
   "insert ASM", writes into code) cannot work; the menu marks them as not supported.
 - **Importing from Dolphin**: MODS -> IMPORT FROM DOLPHIN, or

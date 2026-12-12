@@ -744,7 +744,7 @@ std::string codesPath() {
     if (envFlag("R2_BACKGROUND") || envFlag("R2_HEADLESS") || getenv("R2_INPUT")) return {};
     const std::string u = userDir();
     // codes are written for one release's memory: codes.ini for the USA disc, codes_<game ID>.ini
-    // for the others (GSWP64, GSWJ13, GSWS64)
+    // for the others
     const std::string id = currentGameId();
     return u.empty() ? std::string() : u + (id == "GSWE64" ? std::string("codes.ini") : "codes_" + id + ".ini");
 }

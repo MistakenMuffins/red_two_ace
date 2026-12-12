@@ -57,16 +57,25 @@ void vmSetSdr1(u32 v);
 void vmAramReport();  // R2_VM_SLOTS: the game's ARAM swap slots
 
 // --- releases of the game (cpu.cpp) -----------------------------------------------------
-// One program holds the recompiled code of every release it was built with (USA GSWE64, Europe
-// GSWP64, Japan GSWJ13, Spain GSWS64; table.h). The disc decides which one runs: selectRegion before the game
-// boots (also sets up the function tables). The port's own code names the game's functions and
-// data by their USA addresses; GA() gives the same thing's address in the release being run.
+// One program holds the recompiled code of every release it was built with (kReleases; table.h).
+// The disc decides which one runs: selectRegion before the game boots (also sets up the function
+// tables). The port's own code names the game's functions and data by their USA addresses; GA()
+// gives the same thing's address in the release being run.
+struct ReleaseInfo {
+    const char* id;       // the disc's game ID
+    const char* name;     // where it was sold
+    const char* dolphin;  // the folder Dolphin keeps its saves in (GC\USA, GC\EUR, GC\JAP)
+    bool pal;             // a PAL disc: asks for 60 Hz at start
+    const char* text;     // the language of its text; nullptr: English only (the USA disc)
+};
+extern const ReleaseInfo kReleases[7];                        // every release of the game (revision 0)
+const ReleaseInfo* releaseInfo(const std::string& gameId);  // nullptr: not one of them
 struct RegionCode;
 const RegionCode* findRegion(const std::string& gameId);  // nullptr: not built into this program
 void selectRegion(const RegionCode* r);
 const char* regionId();          // "GSWE64" ... ("" before selectRegion)
 bool regionUsa();                // the USA release (GSWE64)
-bool regionPal();                // a PAL release: the European (GSWP64) or the Spanish (GSWS64) disc
+bool regionPal();                // a PAL release (ReleaseInfo::pal)
 u32 regionGameObject();          // the game object in this release (the USA's 0x7FDE8000; the later build's own)
 std::string regionList();        // the releases built in, for messages ("USA (GSWE64), Europe (GSWP64)")
 const char* regionName(const std::string& gameId);  // "USA", "Europe", "Japan", or ""

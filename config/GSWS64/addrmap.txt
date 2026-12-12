@@ -90,6 +90,7 @@
 7FDD1CD0 7FDDAB60 # data exact (4 of 4 votes); hle_game.cpp
 7FDE3428 7FDEC3B8 # data exact (2 of 2 votes); hle_game.cpp
 7FDE6990 7FDEFF20 # manual: SELECT MISSION's state table (refund, hle_game.cpp): the address the lis/addi at 7FD8041C builds, the counterpart of the USA's 7FD7F714 (the matcher's data votes picked another release's)
+7FDE8000 7FDF1000 # data exact (1279 of 1279 votes); cpu.cpp
 7FDE821A 7FDF121A # data exact (8 of 8 votes); hle_game.cpp
 7FDE822C 7FDF1230 # data exact (255 of 255 votes); hle_game.cpp
 7FDE8230 7FDF1234 # data exact (119 of 119 votes); hle_game.cpp

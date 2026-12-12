@@ -580,7 +580,7 @@ std::string discProblem(const std::string& path, std::string* what) {
         *what = (name.empty() ? std::string("a disc") : name) + " (" + id + (hdr[7] ? ", revision " + std::to_string(hdr[7]) : "") +
                 "), " + img->kind() + " image, " + size;
     }
-    // every release built into this program (USA GSWE64, Europe GSWP64, Japan GSWJ13, Spain GSWS64), revision 0
+    // every release built into this program (kReleases, as far as their discs were there), revision 0
     if (findRegion(id))
         return hdr[7] == 0 ? std::string() : "This is revision " + std::to_string(hdr[7]) + " of the disc; Red Two was made from revision 0.";
     if (id.compare(0, 3, "GSW") == 0) {
