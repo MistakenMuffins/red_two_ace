@@ -89,6 +89,11 @@ void set(const std::string& key, const std::string& value) {
     else if (key == "fast_disc") s.fastDisc = parseBool(value);
     else if (key == "skip_cutscenes") s.skipCutscenes = parseBool(value);
     else if (key == "mission_time_no_cutscenes") s.missionTimeNoCutscenes = parseBool(value);
+    else if (key == "finish_voices") s.finishVoices = parseBool(value);
+    else if (key == "medal_progress") {
+        for (int i = 0; i < int(MedalProgress::Count); i++)
+            if (value == medalProgressName(MedalProgress(i))) s.medalProgress = MedalProgress(i);
+    }
     else if (key == "invincible") s.invincible = parseBool(value);
     else if (key == "infinite_lives") s.infiniteLives = parseBool(value);
     else if (key == "infinite_ammo") s.infiniteAmmo = parseBool(value);
@@ -125,7 +130,7 @@ void set(const std::string& key, const std::string& value) {
     else if (key == "gyro_speed_x") s.gyroSpeedX = std::clamp(n, kGyroSpeedMin, kGyroSpeedMax);
     else if (key == "gyro_speed_y") s.gyroSpeedY = std::clamp(n, kGyroSpeedMin, kGyroSpeedMax);
     else if (key == "gyro_invert_y") s.gyroInvertY = parseBool(value);
-    else if (key == "mouse_aim") s.mouseAim = parseBool(value);
+    else if (key == "mouse_aim") { if (n >= 0 && n < int(MouseAim::Count)) s.mouseAim = MouseAim(n); }
     else if (key == "mouse_speed") s.mouseSpeed = std::clamp(n, kGyroSpeedMin, kGyroSpeedMax);
     else if (key == "mouse_invert_y") s.mouseInvertY = parseBool(value);
     else if (key == "state_slot") s.stateSlot = n < 1 ? 1 : n > 8 ? 8 : n;
@@ -230,14 +235,14 @@ std::string summary() {
     char b[4096];
     snprintf(b, sizeof b,
              "disc_path=%s launcher=%d check_updates=%d discord_presence=%d fullscreen=%d resolution=%s msaa=%d anisotropy=%d aspect=%s fps=%d vsync=%d ubershaders=%d precompile_shaders=%d full_cpu_speed=%d hud_edges=%d tile_menus=%d cinematic_bars=%d game_dither=%d "
-             "show_fps=%d volume=%d background_audio=%d speakers=%s game_language=%s skip_logos=%d skip_cutscenes=%d mission_time_no_cutscenes=%d fast_disc=%d invincible=%d "
+             "show_fps=%d volume=%d background_audio=%d speakers=%s game_language=%s skip_logos=%d skip_cutscenes=%d mission_time_no_cutscenes=%d medal_progress=%s finish_voices=%d fast_disc=%d invincible=%d "
              "infinite_lives=%d infinite_ammo=%d perfect_stats=%d all_craft=%d custom_textures=%d prefetch_textures=%d "
              "textures_folder=%s button_prompts=%s stick_deadzone=%d stick_sensitivity=%d stick_curve=%s cstick_deadzone=%d cstick_sensitivity=%d bumper_clicks=%d trigger_half=%d invert_y=%d gc_menu_b_back=%d menu_buttons=%d gyro=%s gyro_button=%s gyro_speed=%d/%d gyro_invert_y=%d mouse_aim=%d mouse_speed=%d mouse_invert_y=%d mouse_buttons=%s/%s/%s/%s/%s state_slot=%d achievements=%d ra_account=%s ra_notifications=%d ra_encore=%d",
              s.discPath.empty() ? "-" : s.discPath.c_str(), s.launcher, s.checkUpdates, s.discordPresence, s.fullscreen, resolutionName(s.resolution), s.msaa, s.anisotropy, aspectName(s.aspect), s.fps, s.vsync, s.ubershaders, s.precompileShaders, s.fullCpuSpeed, s.hudEdges,
-             s.tileMenus, s.cinemaBars, s.gameDither, s.showFps, s.volume, s.backgroundAudio, speakersName(s.speakers), gameLanguageName(s.gameLanguage), s.skipLogos, s.skipCutscenes, s.missionTimeNoCutscenes,
+             s.tileMenus, s.cinemaBars, s.gameDither, s.showFps, s.volume, s.backgroundAudio, speakersName(s.speakers), gameLanguageName(s.gameLanguage), s.skipLogos, s.skipCutscenes, s.missionTimeNoCutscenes, medalProgressName(s.medalProgress), s.finishVoices,
              s.fastDisc, s.invincible, s.infiniteLives, s.infiniteAmmo, s.perfectStats, s.allCraft, s.customTextures,
              s.prefetchTextures, s.texturesFolder.empty() ? "-" : s.texturesFolder.c_str(), buttonPromptsName(s.buttonPrompts), s.stickDeadzone, s.stickSensitivity, stickCurveName(s.stickCurve), s.cStickDeadzone, s.cStickSensitivity, s.bumperClicks, s.triggerHalf, s.invertY, s.gcMenuBBack, s.menuButtons, gyroModeName(s.gyroMode),
-             s.gyroButton.c_str(), s.gyroSpeedX, s.gyroSpeedY, s.gyroInvertY, s.mouseAim, s.mouseSpeed, s.mouseInvertY,
+             s.gyroButton.c_str(), s.gyroSpeedX, s.gyroSpeedY, s.gyroInvertY, int(s.mouseAim), s.mouseSpeed, s.mouseInvertY,
              s.mouseButtons[0].empty() ? "-" : s.mouseButtons[0].c_str(), s.mouseButtons[1].empty() ? "-" : s.mouseButtons[1].c_str(),
              s.mouseButtons[2].empty() ? "-" : s.mouseButtons[2].c_str(), s.mouseButtons[3].empty() ? "-" : s.mouseButtons[3].c_str(),
              s.mouseButtons[4].empty() ? "-" : s.mouseButtons[4].c_str(), s.stateSlot, s.achievements, s.raUser.empty() ? "-" : "set"  /* (no account name: players attach the log) */,
@@ -298,6 +303,10 @@ bool save() {
     fprintf(f, "skip_cutscenes=%d\n", s.skipCutscenes);
     fprintf(f, "# the results screen's mission time (and medal) without the time cutscenes took (the game counts it)\n");
     fprintf(f, "mission_time_no_cutscenes=%d\n", s.missionTimeNoCutscenes);
+    fprintf(f, "# the mission's time, kills, accuracy... against the next medal's: off, paused (the pause screen), always\n");
+    fprintf(f, "medal_progress=%s\n", medalProgressName(s.medalProgress));
+    fprintf(f, "# a cutscene starting lets the voice line being spoken finish (the game cuts it off)\n");
+    fprintf(f, "finish_voices=%d\n", s.finishVoices);
     fprintf(f, "# disc reads at SSD speed rather than the GameCube drive's 3 MB/s (shorter loading)\n");
     fprintf(f, "fast_disc=%d\n", s.fastDisc);
     fprintf(f, "invincible=%d\n", s.invincible);
@@ -340,8 +349,8 @@ bool save() {
     fprintf(f, "gyro_speed_x=%d\n", s.gyroSpeedX);
     fprintf(f, "gyro_speed_y=%d\n", s.gyroSpeedY);
     fprintf(f, "gyro_invert_y=%d\n", s.gyroInvertY);
-    fprintf(f, "# mouse aiming in flight (the pointer locked to the window), speed in percent\n");
-    fprintf(f, "mouse_aim=%d\n", s.mouseAim);
+    fprintf(f, "# mouse aiming in flight (the pointer locked to the window): 0 off, 1 the mouse turns the craft, 2 it moves the crosshair; speed in percent\n");
+    fprintf(f, "mouse_aim=%d\n", int(s.mouseAim));
     fprintf(f, "mouse_speed=%d\n", s.mouseSpeed);
     fprintf(f, "mouse_invert_y=%d\n", s.mouseInvertY);
     fprintf(f, "# what the mouse's buttons press while it aims: a, b, x, y, z, l, r, lhalf, rhalf, start, up, down, left, right or nothing\n");
@@ -418,6 +427,14 @@ const char* speakersName(Speakers s) {
     case Speakers::Surround51: return "5.1";
     case Speakers::Surround71: return "7.1";
     default: return "auto";
+    }
+}
+
+const char* medalProgressName(MedalProgress m) {
+    switch (m) {
+    case MedalProgress::Paused: return "paused";
+    case MedalProgress::Always: return "always";
+    default: return "off";
     }
 }
 

@@ -15,14 +15,17 @@
 7FC45AFC 7FC45C80 # code 7FC45AFC+0 -> 7FC45C80+0 (unique, same); PlayerDeathCheck
 7FC464B0 7FC46634 # code 7FC464B0+0 -> 7FC46634+0 (unique, same); StatsReset
 7FC46544 7FC466C8 # code 7FC46544+0 -> 7FC466C8+0 (unique, same); StatsTick
-7FC46644 7FC467C8 # code 7FC46644+0 -> 7FC467C8+0 (unique, same); StatsAccuracy
+7FC46644 7FC467C8 # code 7FC46644+0 -> 7FC467C8+0 (unique, same); StatsAccuracy hle_game.cpp
 7FC466CC 7FC46850 # code 7FC466CC+0 -> 7FC46850+0 (unique, same); StatsEnemies
 7FC46744 7FC468C8 # code 7FC46744+0 -> 7FC468C8+0 (unique, same); StatsFriendlies
-7FC467C0 7FC46944 # code 7FC467C0+0 -> 7FC46944+0 (unique, same); StatsTargeting
+7FC467C0 7FC46944 # code 7FC467C0+0 -> 7FC46944+0 (unique, same); StatsTargeting hle_game.cpp
 7FC46840 7FC469C4 # code 7FC46840+0 -> 7FC469C4+0 (unique, same); StatsObjectDestroyed
 7FC468C8 7FC46A4C # code 7FC468C8+0 -> 7FC46A4C+0 (unique, same); StatsObjectAdded
 7FC6BD1C 7FC6BEA0 # code 7FC6BD1C+0 -> 7FC6BEA0+0 (unique, same); ReticleLoad
 7FC6BFA8 7FC6C12C # code 7FC6BFA8+0 -> 7FC6C12C+0 (unique, same); ReticleDraw
+7FC6F1D0 7FC6F354 # code 7FC6F1D0+0 -> 7FC6F354+0 (unique, same); BoltFire
+7FC6F694 7FC6F818 # code 7FC6F694+0 -> 7FC6F818+0 (unique, same); MuzzleFlash
+7FC70A6C 7FC70BF0 # code 7FC70A6C+0 -> 7FC70BF0+0 (unique, same); TorpedoFire
 7FC8DE3C 7FC8DFCC # code 7FC8DE3C+0 -> 7FC8DFCC+0 (unique, same); CameraHFovAtan
 7FC924B8 7FC92648 # code 7FC924B8+0 -> 7FC92648+0 (unique, same); TerrainHull
 7FC92B7C 7FC92D0C # code 7FC92B7C+0 -> 7FC92D0C+0 (unique, same); TerrainRows
@@ -60,7 +63,12 @@
 7FD4B524 7FD4BA00 # code 7FD4B524+0 -> 7FD4BA00+0 (unique, same); hle_game.cpp
 7FD5123C 7FD51718 # code 7FD5123C+0 -> 7FD51718+0 (unique, same); hle_game.cpp
 7FD52054 7FD52530 # code 7FD52054+0 -> 7FD52530+0 (unique, same); VoiceUpdate
+7FD5223C 7FD52718 # code 7FD5223C+0 -> 7FD52718+0 (unique, same); VoiceStopAll
+7FD522E8 7FD527C4 # code 7FD522E8+0 -> 7FD527C4+0 (unique, same); VoiceStopCategory
+7FD52520 7FD529FC # code 7FD52520+0 -> 7FD529FC+0 (unique, same); VoiceShutdown
 7FD52650 7FD52B2C # code 7FD52650+0 -> 7FD52B2C+0 (order-diff, aligned 0.98); VoiceEnqueue
+7FD52A58 7FD52F34 # code 7FD52A58+0 -> 7FD52F34+0 (order-diff, aligned 0.96); SceneStart
+7FD52C78 7FD53154 # code 7FD52C78+0 -> 7FD53154+0 (order-diff, aligned 0.99); SceneEnd
 7FD56E5C 7FD57338 # code 7FD56E5C+0 -> 7FD57338+0 (unique, same); SceneSeen
 7FD56FD8 7FD574B4 # code 7FD56FD8+0 -> 7FD574B4+0 (unique, same); SceneSkipAllowed
 7FD57FF0 7FD584CC # code 7FD57FF0+0 -> 7FD584CC+0 (unique, same); UpgradeLevel
@@ -70,6 +78,7 @@
 7FD58EF0 7FD594A0 # manual: GSWP64's 7FD59484 (the text slot setup), matched uniquely to this build's 7FD594A0; hle_game.cpp
 7FD68C54 7FD692F4 # code 7FD68C54+0 -> 7FD692F4+0 (order-diff, aligned 0.98); CutsceneVideoDraw
 7FD6910C 7FD697AC # code 7FD6910C+0 -> 7FD697AC+0 (unique, same); CutsceneLogoDraw
+7FD6942C 7FD69ACC # code 7FD6942C+0 -> 7FD69ACC+0 (order-diff, aligned 1.00); FrontEndInit
 7FD6AF54 7FD6B5FC # code 7FD6AF54+0 -> 7FD6B5FC+0 (unique, same); hle_game.cpp
 7FD712A4 7FD71B74 # code 7FD710A8+1FC -> 7FD71978+1FC (order-diff, aligned 0.98); hle_game.cpp
 7FD71568 7FD71E38 # code 7FD71488+E0 -> 7FD71D58+E0 (order-diff, aligned 0.99); hle_game.cpp
@@ -101,6 +110,8 @@
 7FDE8271 7FDF1275 # data exact (1 of 1 votes); hle_game.cpp
 7FDE8274 7FDF1278 # data exact (2 of 2 votes); hle_game.cpp
 7FDE8288 7FDF128C # data exact (89 of 89 votes); hle_game.cpp
+7FDE8294 7FDF1338 # data exact (69 of 69 votes); hle_game.cpp
+7FDE82A4 7FDF1348 # data exact (41 of 41 votes); hle_game.cpp
 7FDE85C8 7FDF1668 # data exact (5 of 5 votes); hle_game.cpp
 7FDE8660 7FDF1700 # data exact (7 of 7 votes); hle_game.cpp
 7FDE8668 7FDF1708 # data exact (18 of 18 votes); hle_game.cpp
@@ -111,6 +122,7 @@
 7FE0C670 7FE15724 # data exact (4 of 4 votes); hw.cpp
 7FE19510 7FE225C0 # data exact (30 of 30 votes); hle_game.cpp
 7FE1C1D8 7FE25288 # data exact (38 of 38 votes); hle_game.cpp
+7FE1C370 7FE25420 # data exact (67 of 67 votes); hle_game.cpp
 7FE1C4A0 7FE25550 # data exact (398 of 398 votes); hle_game.cpp
 80003100 ???????? # function 80003100 not matched; __start
 80006A40 80004980 # code 80006A40+0 -> 80004980+0 (order-diff, aligned 0.96); main
@@ -147,12 +159,14 @@
 8002E724 8002AEBC # code 8002E5EC+138 -> 8002AD84+138 (order-diff, aligned 0.99); hooks.txt idle
 8002FEA4 8002C340 # code 8002FEA4+0 -> 8002C340+0 (unique, same); MTXPerspective
 80039120 80036284 # code 80039120+0 -> 80036284+0 (order-diff, aligned 0.96); DVDReadAsyncPrio
+8003C448 800396A8 # code 8003C448+0 -> 800396A8+0 (order-diff, aligned 0.95); hle_game.cpp
 80041C04 8003E328 # code 80041C04+0 -> 8003E328+0 (unique, same); AISrcInit
 8005348C 8004F5FC # code 8005348C+0 -> 8004F5FC+0 (unique, same); hle_game.cpp
 80068088 800646E8 # data exact (7 of 7 votes); hle_game.cpp
 80095CD0 80092B68 # data exact (78 of 78 votes); vm.cpp
 80095CE4 80092B7C # data exact (30 of 30 votes); vm.cpp
 80095D00 80092B98 # data exact (4 of 4 votes); vm.cpp
+80095D80 80092C18 # data exact (484 of 484 votes); hle_game.cpp
 80096200 800930A0 # data exact (808 of 808 votes); hle_game.cpp
 80096220 800930C0 # data exact (22 of 22 votes); hle_game.cpp
 80096282 80093122 # data exact (20 of 20 votes); hle_game.cpp

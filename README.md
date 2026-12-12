@@ -196,11 +196,13 @@ version is out and opens its page; install the new APK over the old one.
   gyro): always on, while a button is held, toggled, or off while held - the Deck's left stick
   touch or a finger on the touchpad keeps it on while it rests there. Steam Input hides the gyro:
   turn it off for Red Two (Properties > Controller).
-- **Mouse aiming** (Controls, off by default): in flight the pointer is locked to the window and
-  moving the mouse turns the craft, as far as the mouse moved (up to the craft's own limit). Its
-  buttons - left, right, middle, back and forward - press any GameCube button or trigger you pick
-  there (left fires and right the secondary weapon at first). Mouse speed and Invert mouse Y are
-  next to it. Menus, the pause screen and cutscenes keep the pointer.
+- **Mouse aiming** (Controls, off by default), two ways. **Steers the craft**: in flight, moving the
+  mouse turns the craft, as far as the mouse moved (up to the craft's own limit). **Free crosshair**:
+  the mouse moves the crosshair over the screen, the craft turns toward it - faster the further out
+  it is - and lasers and torpedoes go where it points. The mouse's buttons - left, right, middle,
+  back and forward - press any GameCube button or trigger you pick there (left fires and right the
+  secondary weapon at first). Mouse speed and Invert mouse Y are next to it. Menus, the pause screen
+  and cutscenes keep the pointer.
 - **Flight sticks and other joysticks** SDL has no gamepad layout for (a SideWinder, for example)
   get a generic one: the first two axes steer, the next two are the C-stick and the next two the
   triggers, the buttons are A, B, X, Y, the bumpers, Back, Start and the stick clicks in that order,
@@ -222,6 +224,12 @@ version is out and opens its page; install the new APK over the old one.
   the intro at start. Skip intro logos reaches the title in about 10 seconds by itself. The game's
   own mission clock keeps running through cutscenes (on the GameCube too); **Mission time without
   cutscenes** (Gameplay, off) leaves their time out of the results screen's time and the medal.
+  **Let voice lines finish** (Gameplay, off): the game cuts a line off when the next cutscene starts;
+  with it the line is spoken to its end.
+- **Medal progress** (F1, GAMEPLAY, off by default): your time, kills, accuracy, friendlies and
+  lives lost and targeting computer use so far, next to what the best medal still within reach asks
+  for - gold first, silver once gold is out of reach, then bronze. On the pause screen only, or in
+  flight as well.
 - **Special Features**: the documentary and the teaser play at their own speed at any frame rate;
   left / right jumps 5 seconds, and A, B or START pauses them (CONTINUE / BACK). While the audio
   commentary plays in a mission, L3 (keyboard C; F1 > Controls > Hotkeys) pauses it.

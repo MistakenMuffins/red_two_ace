@@ -236,6 +236,23 @@ struct MovieOverlay {
 MovieOverlay movieOverlay();
 bool movieFullscreenActive();             // a full-screen .movie plays (shown at 4:3)
 void moviePauseMouse(int sel, bool click);  // gfx/menu.cpp: the pointer over a pause menu row
+// hle_game.cpp: the mission's numbers against the best medal still within reach (setting
+// medalProgress; drawn by gfx/menu.cpp)
+struct MedalOverlay {
+    enum State : int { Open, Met, Close, Lost };  // not there yet, fine, running out, missed
+    struct Row {
+        const char* label;
+        char now[12], goal[12];
+        State state;
+    };
+    bool active = false, paused = false;
+    int tier = 0;      // the medal shown: 4 gold, 3 silver, 2 bronze (the pilot record's numbers)
+    bool gone = false;  // not even bronze is left
+    bool held = false;  // the pilot has that medal (or a better one) already
+    int dropped = 0;    // the better medal that just went out of reach (for a few seconds)
+    Row rows[6] = {};
+};
+MedalOverlay medalOverlay();
 // hle_game.cpp: hold B to skip (the ring in the corner)
 struct CutsceneSkipOverlay {
     bool visible = false, holding = false;
@@ -273,6 +290,7 @@ std::string refundResult();
 
 namespace gfx {
 bool menuOpen();  // gfx/menu.cpp: the settings menu has the controls (the game sees idle pads)
+float displayAspect();  // the shape of the picture the settings ask for (0: not known yet)
 bool launcherShowing();  // gfx/menu.cpp: the launcher is up (the game has not started)
 // gfx/touch.cpp: on-screen touch controls (Android): every SDL event, drawn inside a frame,
 // merged into port 1's PADStatus (false: not in use)

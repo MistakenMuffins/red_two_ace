@@ -138,6 +138,58 @@
       }
     },
     {
+      "id": "finish_voices",
+      "label": "Let voice lines finish",
+      "group": "Game",
+      "help": "The game cuts a voice line off when the next cutscene starts (on the GameCube too). On: the line is spoken to its end over the start of the scene.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "finish_voices": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "finish_voices": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "finish_voices": "0"
+      }
+    },
+    {
+      "id": "medal_progress",
+      "label": "Medal progress",
+      "group": "Game",
+      "help": "Your time, kills, accuracy and losses so far next to what the best medal still within reach asks for: on the pause screen, or in flight as well.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "medal_progress": "off"
+          }
+        },
+        {
+          "label": "Pause screen",
+          "set": {
+            "medal_progress": "paused"
+          }
+        },
+        {
+          "label": "In flight",
+          "set": {
+            "medal_progress": "always"
+          }
+        }
+      ],
+      "defaults": {
+        "medal_progress": "off"
+      }
+    },
+    {
       "id": "fast_disc",
       "label": "Fast loading",
       "group": "Game",
@@ -1068,7 +1120,7 @@
       "id": "mouse_aim",
       "label": "Mouse aiming",
       "group": "Controls",
-      "help": "In flight the mouse turns the craft (the pointer locked to the window); left button fires, right the secondary weapon (the game's menu sets what each button presses).",
+      "help": "In flight the mouse turns the craft, or moves a free crosshair the craft turns toward and fires at; left button fires, right the secondary weapon (the game's menu sets what each button presses).",
       "choices": [
         {
           "label": "Off",
@@ -1077,9 +1129,15 @@
           }
         },
         {
-          "label": "On",
+          "label": "Steers the craft",
           "set": {
             "mouse_aim": "1"
+          }
+        },
+        {
+          "label": "Free crosshair",
+          "set": {
+            "mouse_aim": "2"
           }
         }
       ],

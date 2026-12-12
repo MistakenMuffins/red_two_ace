@@ -1460,6 +1460,21 @@ void pageGameplay(settings::Settings& s) {
                   "ending adds to its time and skipping it does not. On: the results screen's time, and the medal judged "
                   "on it, leave out the time cutscenes took. Off: as the game counts it."))
         s_changed = true;
+    if (toggleRow("Let voice lines finish", s.finishVoices,
+                  "The game cuts a voice line off when the next cutscene starts, on the GameCube too (Lando's \"I wonder what "
+                  "those...\" at Endor). On: the line is spoken to its end over the start of the scene."))
+        s_changed = true;
+    heading("MEDALS");
+    const auto medalLabel = [](settings::MedalProgress m) -> const char* {
+        switch (m) {
+        case settings::MedalProgress::Paused: return "Pause screen";
+        case settings::MedalProgress::Always: return "In flight";
+        default: return "Off";
+        }
+    };
+    if (enumRow("Medal progress", s.medalProgress, +medalLabel,
+                "Your numbers so far next to what the best medal still within reach asks for: on the pause screen, or in flight too."))
+        s_changed = true;
 }
 
 const char* speakersLabel(settings::Speakers sp) {
@@ -2748,15 +2763,21 @@ void pageControls() {
                   "Off: tilting the top of the controller toward you raises the nose. On: it lowers it."))
         s_changed = true;
     heading("MOUSE AIMING");
-    if (toggleRow("Mouse aiming", settings::get().mouseAim,
-                  "In flight the mouse pointer is locked to the window and moving the mouse turns the craft, as far as "
-                  "the mouse moved (up to the craft's own limit); its buttons press what the rows below say (left "
-                  "fires, right the secondary weapon at first). Menus, the pause screen and cutscenes keep the "
-                  "pointer. Works beside a controller or the keyboard."))
+    const auto mouseLabel = [](settings::MouseAim m) -> const char* {
+        switch (m) {
+        case settings::MouseAim::Steer: return "Steers the craft";
+        case settings::MouseAim::Crosshair: return "Free crosshair";
+        default: return "Off";
+        }
+    };
+    if (enumRow("Mouse aiming", settings::get().mouseAim, +mouseLabel,
+                "In flight, the mouse turns the craft as far as it moved, or moves a free crosshair: the craft turns toward it, "
+                "faster the further out it is, and fires at it. The rows below say what its buttons press."))
         s_changed = true;
-    if (gyroSpeedRow("Mouse speed", settings::get().mouseSpeed, "How far the craft turns for a movement of the mouse."))
+    if (gyroSpeedRow("Mouse speed", settings::get().mouseSpeed, "How far the craft turns, or the crosshair goes, for a movement of the mouse."))
         s_changed = true;
-    if (toggleRow("Invert mouse Y", settings::get().mouseInvertY, "Off: moving the mouse up raises the nose. On: it lowers it."))
+    if (toggleRow("Invert mouse Y", settings::get().mouseInvertY,
+                  "Off: moving the mouse up raises the nose (or the crosshair). On: it lowers it."))
         s_changed = true;
     {
         // what each mouse button presses while the mouse aims (issue #81)
@@ -3647,7 +3668,7 @@ static void rawMouseEvent(const SDL_Event& e) {
     default: break;
     }
 }
-static float displayAspect();
+float displayAspect();
 GameMouse takeGameMouse() {
     std::lock_guard lk(s_gameMouseMu);
     GameMouse m = s_gameMouse;
@@ -3756,7 +3777,7 @@ static float ownFrameAspect() {
     return 0.f;
 }
 
-static float displayAspect() {
+float displayAspect() {
     const float own = ownFrameAspect();
     return own > 0.f ? own : settingAspect();
 }
@@ -4015,6 +4036,59 @@ void menuDraw() {
                     if (mp.x >= ox + 220.f * sx && mp.x <= ox + 420.f * sx && mp.y >= oy + (ry - 14.f) * sy && mp.y <= oy + (ry + 14.f) * sy)
                         moviePauseMouse(i, click);
                 }
+            }
+        }
+        // medal progress: the mission's numbers against the best medal still within reach, below the
+        // radar at the HUD's right edge, framed like the weapon's card in the corner (4:3: further
+        // down on the pause screen, whose objectives reach that far)
+        if (const MedalOverlay md = medalOverlay(); md.active) {
+            float ox, oy, sx, sy;
+            gameBox(ox, oy, sx, sy);
+            const float H = sy * float(std::clamp(viXfbLines(), 200u, 528u)), u = H / 480.f;  // (u: the HUD's own pixel)
+            float right = ox + 640.f * sx;
+            if (s.hudEdges && s.aspect != settings::Aspect::R4_3) {
+                const float mid = ox + 320.f * sx, a = displayAspect() > 0.f ? displayAspect() : io.DisplaySize.x / std::max(io.DisplaySize.y, 1.f);
+                const float fw = std::min(io.DisplaySize.x, H * a);
+                right = mid + (fw / H >= kThreeScreens ? H * 16.f / 9.f : fw) * 0.5f;
+            }
+            const float w = 158.f * u, pad = 8.f * u, px = 12.5f * u, step = 14.5f * u, head = 15.f * u, sp = 0.3f * u;
+            const float x1 = right - 20.f * u, x0 = x1 - w, y0 = oy + (md.paused && right - (ox + 320.f * sx) < 340.f * u ? 336.f : 182.f) * u, y1 = y0 + pad * 1.6f + head + step * 6.f;
+            constexpr ImU32 kMedal[5] = {0, 0, IM_COL32(214, 138, 78, 255), IM_COL32(206, 212, 222, 255), IM_COL32(255, 205, 50, 255)};
+            constexpr ImU32 kGreen = IM_COL32(120, 226, 96, 255), kRed = IM_COL32(255, 84, 60, 255), kWhite = IM_COL32(240, 240, 240, 255);
+            panel(fg, ImVec2(x0, y0), ImVec2(x1, y1), 8.f * u, IM_COL32(6, 6, 4, 135), IM_COL32(0, 0, 0, 150), IM_COL32(222, 150, 20, 170), 1.2f * u);
+            // the medal
+            const char* name = md.tier == 4 ? "GOLD" : md.tier == 3 ? "SILVER" : "BRONZE";
+            char title[32];
+            ImU32 col = kMedal[md.tier];
+            const float blink = 0.55f + 0.45f * std::sin(t * 9.f);
+            if (md.dropped) {
+                snprintf(title, sizeof title, "%s LOST", md.dropped == 4 ? "GOLD" : md.dropped == 3 ? "SILVER" : "BRONZE");
+                col = alpha(kRed, int(120.f + 135.f * blink));
+            } else if (md.gone) {
+                snprintf(title, sizeof title, "NO MEDAL");
+                col = kRed;
+            } else
+                snprintf(title, sizeof title, "%s", name);
+            const float ty = y0 + pad * 0.6f, r = 5.2f * u;
+            const ImVec2 dot(x0 + pad + r, ty + head * 0.52f);
+            fg->AddCircleFilled(dot, r, md.dropped ? kMedal[md.dropped] : kMedal[md.tier], 24);
+            fg->AddCircle(dot, r, IM_COL32(0, 0, 0, 150), 24, 1.f * u);
+            if (md.gone || md.dropped) fg->AddLine(ImVec2(dot.x - r, dot.y + r), ImVec2(dot.x + r, dot.y - r), kRed, 1.8f * u);
+            shadowText(head, ImVec2(x0 + pad + r * 2.f + 5.f * u, ty), col, title, sp, 1.f);
+            if (md.held && !md.dropped) {
+                const char* earned = "EARNED";
+                shadowText(px * 0.85f, ImVec2(x1 - pad - textWidth(s_fontGame, px * 0.85f, earned, sp), ty + head * 0.12f), alpha(kWhite, 150), earned, sp, 1.f);
+            }
+            for (int i = 0; i < 6; i++) {
+                const MedalOverlay::Row& row = md.rows[i];
+                const float y = y0 + pad * 0.8f + head + step * float(i);
+                const ImU32 rc = row.state == MedalOverlay::Lost    ? kRed
+                                 : row.state == MedalOverlay::Close ? kAmber
+                                 : row.state == MedalOverlay::Met   ? kGreen
+                                                                    : kWhite;
+                shadowText(px, ImVec2(x0 + pad, y), alpha(kWhite, 205), row.label, sp, 1.f);
+                shadowText(px, ImVec2(x1 - pad - textWidth(s_fontGame, px, row.goal, sp), y), alpha(kMedal[md.tier], 225), row.goal, sp, 1.f);
+                shadowText(px, ImVec2(x1 - pad - 36.f * u - textWidth(s_fontGame, px, row.now, sp), y), rc, row.now, sp, 1.f);
             }
         }
         // hold B to skip: a ring in the bottom-right corner filling while B is held

@@ -67,6 +67,16 @@ hle     MTXPerspective
 hle     TargetingPass
 # Widescreen: the flight reticle is 2D quads at the aim point projected with the (wide) camera
 hle     ReticleDraw
+# Let voice lines finish: a scene starting leaves the line being spoken alone
+hle     SceneStart
+hle     SceneEnd
+hle     VoiceStopAll
+hle     VoiceStopCategory
+hle     VoiceUpdate
+hle     VoiceShutdown
+# Free crosshair (mouse aiming): the player's shots go toward it
+hle     BoltFire
+hle     TorpedoFire
 # Widescreen: cutscene movies (quads in the 3D scene sized for the game's view) fill the screen
 hle     CutsceneVideoDraw
 # Widescreen: the terrain's span array is sized for the 4:3 view; wider views overflowed it.
@@ -82,6 +92,8 @@ hle     HeightTerrainSpans
 hle     HeightTerrainTiles
 # Cheat: perfect mission stats (the results record the screen and the medal use)
 hle     MissionResults
+# Medal progress: the medals' requirements, kept when the front end loads them
+hle     FrontEndInit
 # The game's own dither (a screen-space texture sized for 640x480): a coarse grid at higher resolutions
 hle     DitherStrength
 # Prisons of the Maw: the two dialogue gates before the force field reach the sky (the user flew over one)

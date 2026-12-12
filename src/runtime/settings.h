@@ -31,6 +31,14 @@ enum class ButtonPrompts : int { Auto = 0, Xbox, PlayStation, Switch, GameCube, 
 // Smooth grows with the deflection to the power 1.5, Linear in proportion, GameCube is the game's
 // own curve (half rate up to 80% of the stick, then three times as steep). settings.ini:
 // stick_curve=smooth|linear|gamecube
+// Mouse aiming (gyro.cpp): off, the mouse's movement turns the craft, or it moves a free crosshair
+// the craft turns toward and fires at. settings.ini: mouse_aim=0|1|2
+enum class MouseAim : int { Off = 0, Steer, Crosshair, Count };
+
+// The medal progress panel (hle_game.cpp medalFrame, gfx/menu.cpp): never, on the pause screen, or in
+// flight too. settings.ini: medal_progress=off|paused|always
+enum class MedalProgress : int { Off = 0, Paused, Always, Count };
+
 enum class StickCurve : int { Smooth = 0, Linear, GameCube, Count };
 
 // Sound output (audio.cpp): Auto follows the default device's channels (the system's speaker
@@ -109,6 +117,8 @@ struct Settings {
     // the results screen's mission time (and the medal) without the time cutscenes took - the game's
     // own clock runs through them (hle_game.cpp hle_MissionResults; issue #64)
     bool missionTimeNoCutscenes = false;
+    MedalProgress medalProgress = MedalProgress::Off;  // the mission's numbers against the medals'
+    bool finishVoices = false;  // a scene starting does not cut off the line being spoken (hle_SceneStart)
     // Disc reads at 200 MB/s instead of the drive's 3 MB/s (Dolphin's "Speed up Disc Transfer
     // Rate"): the hangar + Battle of Hoth load read ~50 MiB, ~16 s of it waiting on the drive.
     // Automated runs default to the drive's speed (their input scripts are timed for it).
@@ -168,7 +178,9 @@ struct Settings {
     // Mouse aiming (gyro.cpp): in flight the pointer is locked to the window and moving the mouse
     // turns the craft (as far as the mouse moved, at mouseSpeed percent), the left button fires
     // (A) and the right one the secondary weapon (B). Off in menus, cutscenes and the pause screen.
-    bool mouseAim = false;
+    // Crosshair: the mouse moves the game's crosshair over the screen instead, the craft turns
+    // toward it (the further out the faster) and fires at it (hle_game.cpp "free crosshair").
+    MouseAim mouseAim = MouseAim::Off;
     int mouseSpeed = 100;      // percent (kGyroSpeedMin-kGyroSpeedMax)
     bool mouseInvertY = false;  // off: mouse up = nose up
     // What the mouse's buttons press while mouse aiming steers (issue #81), by kMouseButtonNames:
@@ -200,6 +212,7 @@ const char* buttonPromptsName(ButtonPrompts p);  // as settings.ini writes it
 const char* gyroModeName(GyroMode m);
 const char* speakersName(Speakers s);  // as settings.ini writes it
 const char* gameLanguageName(GameLanguage l);  // as settings.ini writes it
+const char* medalProgressName(MedalProgress m);  // as settings.ini writes it
 const char* stickCurveName(StickCurve c);  // as settings.ini writes it
 inline constexpr int kGyroSpeedMin = 10, kGyroSpeedMax = 400;
 inline constexpr int kTriggerHalfMin = 10, kTriggerHalfMax = 90;
