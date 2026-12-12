@@ -2,7 +2,7 @@
 //
 //   r2recomp <main.dol> <config dir> <out dir> [--files N] [--region <ID> --map <addrmap.txt> [--extra <dir>]]
 //
-// <config dir> is the USA release's (config/GSWE64). For another release (--region GSWP64 / GSWJ13 / GSWS64)
+// <config dir> is the USA release's (config/GSWE64). For another release (--region GSWP64, ...)
 // its addresses go through --map (config/<ID>/addrmap.txt, tools/region_match.py), and --extra
 // adds that release's own hooks.txt (its own addresses). The code lands in namespace rt::<ID>.
 //

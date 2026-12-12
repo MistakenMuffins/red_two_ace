@@ -241,10 +241,10 @@ void hle_GameFrameDelta(Ctx& c) {
         if (s2d(rd32(GA(0x7FDE85C8u))) > 0.0) wr32(GA(0x7FDE85C8u), 0);
         if (s2d(rd32(GA(0x7FDE8660u))) > 0.001) wr32(GA(0x7FDE8660u), d2s(rsingle(0.001)));
     }
-    // The European and Spanish discs' boot question "Do you want to display the game in 60 Hz mode?"
+    // The PAL discs' boot question "Do you want to display the game in 60 Hz mode?"
     // (shown since the port turns EuRGB60 on, hw.cpp sramInit; 0x7FC03DE8 in GSWP64): 10 s of its own
     // countdown with Yes highlighted, then that answer. Its state is at the game object + 0x708
-    // (GSWP64's 0x7FDE9708, GSWS64's 0x7FDF1708; the USA disc has no such screen): +41 shown, +48
+    // (GSWP64's 0x7FDE9708, ...; the USA and Japanese discs have no such screen): +41 shown, +48
     // seconds left. Taken at once, always (it was with
     // Skip intro logos only): No gave the PAL 50 Hz picture, which the port does not draw right -
     // each 498-line frame is two 226-line EFB copies the hardware stretches by 1.1 (BP 0x4E, copy
@@ -2431,10 +2431,10 @@ void hleAfterLoad() {
     }
 }
 
-// The European, Japanese and Spanish discs (config/<ID>/hooks.txt): one build with all seven text sets,
-// which TextLoad (GSWP64 0x7FD59058, GSWJ13 0x7FD59408, GSWS64 0x7FD59074) picks by the game object's
-// language (+0x22C, a constant the top-level loop sets first: the UK disc 6 British, the Japanese 1
-// Japanese, the Spanish 5 Spanish; ~45 places
+// Every disc but the USA one (config/<ID>/hooks.txt): one build with all seven text sets, which
+// TextLoad (config/<ID>/symbols.txt; GSWP64 0x7FD59058) picks by the game object's language (+0x22C,
+// a constant the top-level loop sets first: 1 Japanese, 2 French, 3 German, 4 Italian, 5 Spanish,
+// 6 British - the European disc; ~45 places
 // read it, from the layout of menus to the textures). The setting game_language replaces it before
 // the text loads at boot, so everything after reads the same.
 void hle_TextLoad(Ctx& c) {

@@ -270,8 +270,8 @@ std::string modTimeText(uint32_t secs) {
 // the release the disc is (Dolphin keeps each region's saves apart: GC\USA, GC\EUR, GC\JAP)
 bool isOurs(const uint8_t* entry) { return memcmp(entry, currentGameId().c_str(), 6) == 0; }
 const char* dolphinRegion() {
-    const std::string id = currentGameId();
-    return id == "GSWP64" || id == "GSWS64" ? "EUR" : id == "GSWJ13" ? "JAP" : "USA";
+    const ReleaseInfo* r = releaseInfo(currentGameId());
+    return r ? r->dolphin : "USA";
 }
 
 void addSave(DolphinScan& s, std::vector<uint8_t> gci, const std::string& where, const fs::path& from) {

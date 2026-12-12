@@ -1,5 +1,5 @@
 // Tables emitted by the recompiler (gen/<release>/table.cpp), one set per release of the game
-// built into the program (USA GSWE64, Europe GSWP64, Japan GSWJ13, Spain GSWS64).
+// built into the program (runtime.h kReleases).
 #pragma once
 #include "ctx.h"
 

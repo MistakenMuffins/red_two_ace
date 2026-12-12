@@ -31,6 +31,22 @@ std::vector<std::pair<u32, GuestFn>> s_orig;
 
 const RegionCode* g_region = nullptr;
 
+// Two builds: the USA's, and a later one all the others share, with its data sized by the disc's
+// language. The French, German and Spanish discs have their own voices; the Italian one has the
+// European disc's (English) with Italian text.
+const ReleaseInfo kReleases[7] = {
+    {"GSWE64", "USA", "USA", false, nullptr},    {"GSWP64", "Europe", "EUR", true, "British English"},
+    {"GSWF64", "France", "EUR", true, "French"}, {"GSWD64", "Germany", "EUR", true, "German"},
+    {"GSWI64", "Italy", "EUR", true, "Italian"}, {"GSWS64", "Spain", "EUR", true, "Spanish"},
+    {"GSWJ13", "Japan", "JAP", false, "Japanese"},
+};
+
+const ReleaseInfo* releaseInfo(const std::string& gameId) {
+    for (const ReleaseInfo& r : kReleases)
+        if (gameId == r.id) return &r;
+    return nullptr;
+}
+
 const RegionCode* findRegion(const std::string& gameId) {
     for (const RegionCode* const* r = g_regions; *r; r++)
         if (gameId == (*r)->id) return *r;
@@ -47,26 +63,20 @@ void selectRegion(const RegionCode* r) {
 
 const char* regionId() { return g_region ? g_region->id : ""; }
 bool regionUsa() { return g_region && !strcmp(g_region->id, "GSWE64"); }
-bool regionPal() { return g_region && (!strcmp(g_region->id, "GSWP64") || !strcmp(g_region->id, "GSWS64")); }
-
-// The game object (the top-level loop's r31): the USA's 0x7FDE8000. The later build (Europe, Japan,
-// Spain) puts it at the start of its bss, which its larger data moves: the European disc's 0x7FDE9000,
-// the Japanese 0x7FDEB000, the Spanish 0x7FDF1000 (config/<ID>/addrmap.txt: 0x7FDE8254 -> +0x258 of
-// each). From +0x22C on its fields sit 4 bytes later than the USA's (the text language was added there).
-u32 regionGameObject() {
-    const char* id = regionId();
-    if (!strcmp(id, "GSWP64")) return NATIVE(0x7FDE9000u);
-    if (!strcmp(id, "GSWJ13")) return NATIVE(0x7FDEB000u);
-    if (!strcmp(id, "GSWS64")) return NATIVE(0x7FDF1000u);
-    return 0x7FDE8000u;
+bool regionPal() {
+    const ReleaseInfo* r = releaseInfo(regionId());
+    return r && r->pal;
 }
 
+// The game object (the top-level loop's r31): the start of the game's bss, which each disc's data
+// moves (the European disc's 0x7FDE9000, the Spanish 0x7FDF1000, ...). In the later build (every
+// disc but the USA one) its fields from +0x22C on sit 4 bytes later than the USA's: the text
+// language was added there.
+u32 regionGameObject() { return GA(0x7FDE8000u); }
+
 const char* regionName(const std::string& gameId) {
-    if (gameId == "GSWE64") return "USA";
-    if (gameId == "GSWP64") return "Europe";
-    if (gameId == "GSWJ13") return "Japan";
-    if (gameId == "GSWS64") return "Spain";
-    return "";
+    const ReleaseInfo* r = releaseInfo(gameId);
+    return r ? r->name : "";
 }
 
 std::string regionList() {

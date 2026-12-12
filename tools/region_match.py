@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Match the USA main.dol (GSWE64) against another release of the game (GSWP64, GSWJ13, GSWS64) and
+"""Match the USA main.dol (GSWE64) against another release of the game (GSWP64, GSWJ13, ...) and
 write an address map: every USA function, code address and data address the runtime uses,
 translated to the other release.
 
