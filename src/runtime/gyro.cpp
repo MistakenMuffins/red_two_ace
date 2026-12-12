@@ -38,6 +38,7 @@
 #include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
+#include <aurora/aurora.h>
 #include <aurora/input.hpp>
 #include <aurora/pad.hpp>
 #include <dolphin/pad.h>
@@ -252,7 +253,40 @@ void applyMouseButton(PADStatus& st, const std::string& t) {
 float s_mousePrev[2] = {};  // the previous poll's rates (two polls are averaged: bursty deltas)
 u64 s_mousePollNs = 0;
 
-bool mouseAimActive() { return settings::get().mouseAim && s_flight && !gfx::menuOpen(); }
+bool mouseAimActive() { return settings::get().mouseAim != settings::MouseAim::Off && s_flight && !gfx::menuOpen(); }
+
+// The free crosshair (feature request, discussion #92: the pointer aiming of the canceled Wii
+// collection). The mouse moves it over the screen like a pointer, it stays where it is left, and
+// the craft turns toward it: nothing within kCrossDead of the middle, the craft's full rate from
+// kCrossFull on (half screen heights). hle_game.cpp draws the game's own crosshair there and sends
+// the shots its way. Back in the middle after half a second without flight.
+constexpr float kCrossRestY = 0.05f;  // straight ahead in the chase view, a little above the middle
+constexpr float kCrossDead = 0.03f, kCrossFull = 0.62f, kCrossCurve = 1.3f, kCrossMaxY = 0.86f;
+float s_cross[2] = {0.f, 0.f};  // from the resting place
+u64 s_crossFlightNs = 0;
+
+void crosshairMove(float dx, float dy) {
+    SDL_Window* win = aurora_get_window();
+    int w = 0, h = 0;
+    if (win) SDL_GetWindowSize(win, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    const u64 now = SDL_GetTicksNS();
+    if (now - s_crossFlightNs > 500'000'000ull) s_cross[0] = s_cross[1] = 0.f;
+    s_crossFlightNs = now;
+    // R2_CROSSHAIR_TEST=<x>,<y> (automated runs): held there
+    static const char* test = getenv("R2_CROSSHAIR_TEST");
+    if (test) {
+        sscanf(test, "%f,%f", &s_cross[0], &s_cross[1]);
+        return;
+    }
+    const settings::Settings& s = settings::get();
+    const float k = 2.f / float(h) * float(s.mouseSpeed) / 100.f;  // 100%: as far as the pointer would go
+    // (the picture's shape, narrower than the window's with bars at the sides)
+    const float shape = gfx::displayAspect() > 0.f ? std::min(gfx::displayAspect(), float(w) / float(h)) : float(w) / float(h);
+    const float maxX = std::min(shape * 0.92f, 1.6f);
+    s_cross[0] = std::clamp(s_cross[0] + dx * k, -maxX, maxX);
+    s_cross[1] = std::clamp(s_cross[1] + (s.mouseInvertY ? dy : -dy) * k, -kCrossMaxY - kCrossRestY, kCrossMaxY - kCrossRestY);
+}
 
 aurora::input::EventResult onMouseEvent(const InputEvent& e, void*) {
     const auto* p = e.payload.get_if<InputEvent::PointerChanged>();
@@ -292,6 +326,14 @@ bool mouseRate(float& turn, float& pitch) {
         return false;
     }
     const settings::Settings& s = settings::get();
+    if (s.mouseAim == settings::MouseAim::Crosshair) {
+        crosshairMove(dx, dy);
+        const float r = std::hypot(s_cross[0], s_cross[1]);
+        const float f = std::pow(std::clamp((r - kCrossDead) / (kCrossFull - kCrossDead), 0.f, 1.f), kCrossCurve);
+        turn = r > 0.f ? s_cross[0] / r * f * kCraftRateX : 0.f;
+        pitch = r > 0.f ? s_cross[1] / r * f * kCraftRateY : 0.f;
+        return true;
+    }
     const float k = kMouseDegPerPx * float(s.mouseSpeed) / 100.f / dt;
     const float now2[2] = {dx * k, (s.mouseInvertY ? dy : -dy) * k};
     turn = (now2[0] + s_mousePrev[0]) * 0.5f;
@@ -626,6 +668,11 @@ void init() {
 }
 
 void setFlight(bool flying) { s_flight = flying; }
+bool crosshair(float& x, float& y) {
+    if (settings::get().mouseAim != settings::MouseAim::Crosshair || !s_flight) return false;
+    x = s_cross[0], y = s_cross[1] + kCrossRestY;
+    return true;
+}
 std::string controllerName() {
     // (the menu: also before the game runs and while gyro aiming is off, when apply looks for none)
     if (input::JoystickAccess joy; joy) {

@@ -163,9 +163,11 @@ static bool standaloneScene() {
     return scene == 13 || scene == 14 || scene == 23 || screen == 0x23 || screen == 0x24;
 }
 
+static u64 s_sceneSkipTb = 0;  // the player last skipped a scene (hle_SceneStart)
 void hle_SceneSkipAllowed(Ctx& c) {
     if (s_nativeSceneSkip) {
         s_nativeSceneSkip = false;
+        s_sceneSkipTb = tbNow();
         s_nativeSkipFallbackSecs = 0.0;
         logf("skip", "the game's own skip of scene %u", c.r[3]);
         c.r[3] = 1;
@@ -183,7 +185,8 @@ void hle_SceneSkipAllowed(Ctx& c) {
         c.r[3] = 0;
         std::lock_guard lk(s_skipUi.mu);
         s_skipUi.lastHintTb = tbNow();
-    }
+    } else if (c.r[3] & 0xFF)
+        s_sceneSkipTb = tbNow();
 }
 
 // Skip intro logos (settings): the boot screen (mode 5, screen 22 at 0x7FDE8254/0x7FDE822C, see
@@ -207,6 +210,7 @@ static void keepAmmo();
 static void craftDiffProbe();
 static void cutsceneClockFrame();
 static void retryFrame(u32 craft, bool cinematic);
+static void medalFrame(Ctx& c, u32 craft, bool cinematic);
 static void refundFrame();
 static void resultsTest(Ctx& c);
 static void unlocksFrame();
@@ -392,9 +396,31 @@ void hle_GameFrameDelta(Ctx& c) {
             }
         }
     }
+    // R2_EVENT_TEST=<seconds>:<bit, hex>: once the craft has flown that long, sets a mission script
+    // event bit (words at 0x7FDE8294; the scripts' conditions 0x14 and actions 0x54 name bit n of word
+    // w as 0x80 | w << 5 | n) - e.g. Battle of Endor's 7, the frigate lost - or, c<n>=<value>, a
+    // script counter (s32 at 0x7FDE82A4) - Endor's c10=4: the last bombers shot down, Lando's "Only the
+    // fighters are attacking", the Death Star's shot 5 s later
+    if (static const char* ev = getenv("R2_EVENT_TEST"); ev && *ev) {
+        static double flown = 0;
+        static bool done = false;
+        flown = craft && !cinematic && rd32(craft + 0x370) == 0 ? flown + real : flown;
+        if (const char* sep = strchr(ev, ':'); !done && sep && flown >= atof(ev)) {
+            done = true;
+            if (int n = 0, v = 0; sscanf(sep + 1, "c%d=%d", &n, &v) == 2 && n >= 0 && n < 32) {
+                wr32(GA(0x7FDE82A4u) + u32(n) * 4, u32(v));
+                logf("test", "R2_EVENT_TEST: counter %d = %d", n, v);
+            } else {
+                const u32 bit = u32(strtoul(sep + 1, nullptr, 16)) & 0x7F, word = GA(0x7FDE8294u) + (bit >> 5) * 4;
+                wr32(word, rd32(word) | 1u << (bit & 31));
+                logf("test", "R2_EVENT_TEST: event bit %02X set", bit);
+            }
+        }
+    }
     craftDiffProbe();
     cutsceneClockFrame();
     retryFrame(craft, cinematic);
+    medalFrame(c, craft, cinematic);
     refundFrame();
     resultsTest(c);
     unlocksFrame();
@@ -1156,14 +1182,122 @@ void hle_TargetingPass(Ctx& c) {
 // 4:3 layout for 2D squeezed the rings toward the middle a second time (about 0.75 as wide at
 // 16:9). Bracketed like the targeting computer, with another value: the bridge sends these as
 // screen space, identity projection included.
+// Free crosshair (setting mouseAim Crosshair, gyro.cpp; discussion #92). The crosshair's two rings
+// sit 70 and 320 units ahead of the craft on its forward axis (its matrix at craft +0x84: rows
+// left, up, forward, then the position; the method vt+0x108 returns it), and the shots leave along
+// it too. With the mouse's crosshair away from the middle, the line goes from the craft to the
+// point 320 units away that lies under the crosshair (the current camera [0x80095D80]: rows left,
+// up, forward at +0x00, position +0x24, the projection shown +0xA4): ReticleDraw gets the craft's
+// matrix turned that way for its call, and the player's lasers and torpedoes theirs. The turn is the
+// smallest rotation from the craft's forward axis to that line, so guns that point slightly inward
+// keep doing so. The craft itself is not touched: it turns by its controls (gyro.cpp).
+namespace {
+struct Turn {  // rotation by the angle between two directions: w = from x to, k = 1 / (1 + from . to)
+    float w[3], k;
+    void apply(const float* v, float* out) const {
+        const float a[3] = {w[1] * v[2] - w[2] * v[1], w[2] * v[0] - w[0] * v[2], w[0] * v[1] - w[1] * v[0]};
+        const float b[3] = {w[1] * a[2] - w[2] * a[1], w[2] * a[0] - w[0] * a[2], w[0] * a[1] - w[1] * a[0]};
+        for (int i = 0; i < 3; i++) out[i] = v[i] + a[i] + b[i] * k;
+    }
+};
+void readVec(u32 a, float* v) {
+    for (u32 i = 0; i < 3; i++) v[i] = float(s2d(rd32(a + 4 * i)));
+}
+float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+bool crosshairTurn(u32 craft, Turn& t) {
+    float x = 0.f, y = 0.f;
+    if (!craft || !gyro::crosshair(x, y)) return false;
+    const u32 cam = rd32(GA(0x80095D80u));
+    if (cam < 0x7FC00000u || cam >= 0x82000000u) return false;
+    const float p0 = float(s2d(rd32(cam + 0xA4))), p1 = float(s2d(rd32(cam + 0xA4 + 0x14)));
+    if (!(p0 > 0.05f && p1 > 0.05f && p0 < 50.f && p1 < 50.f)) return false;
+    float left[3], up[3], fwd[3], eye[3], at[3], ahead[3];
+    readVec(cam, left), readVec(cam + 0x0C, up), readVec(cam + 0x18, fwd), readVec(cam + 0x24, eye);
+    readVec(craft + 0x84 + 0x18, ahead), readVec(craft + 0xA8, at);
+    // the ray under the crosshair (x and y in half screen heights: both by the vertical scale)
+    float ray[3], len = 0.f;
+    for (int i = 0; i < 3; i++) ray[i] = fwd[i] - left[i] * x / p1 + up[i] * y / p1;
+    len = std::sqrt(dot3(ray, ray));
+    if (!(len > 0.f)) return false;
+    for (float& v : ray) v /= len;
+    // where it is kAhead from the craft
+    constexpr float kAhead = 320.f;
+    const float m[3] = {eye[0] - at[0], eye[1] - at[1], eye[2] - at[2]};
+    const float b = dot3(m, ray), d = b * b - dot3(m, m) + kAhead * kAhead;
+    if (!(d > 0.f)) return false;
+    const float s = -b + std::sqrt(d);
+    float dir[3];
+    for (int i = 0; i < 3; i++) dir[i] = (m[i] + ray[i] * s) / kAhead;
+    const float n = std::sqrt(dot3(ahead, ahead));
+    if (!(n > 0.5f && n < 2.f)) return false;
+    for (float& v : ahead) v /= n;
+    const float cosine = dot3(ahead, dir);
+    if (!(cosine > 0.3f)) return false;  // (the camera is not behind the craft: a cutscene's, a look back)
+    t.w[0] = ahead[1] * dir[2] - ahead[2] * dir[1];
+    t.w[1] = ahead[2] * dir[0] - ahead[0] * dir[2];
+    t.w[2] = ahead[0] * dir[1] - ahead[1] * dir[0];
+    t.k = 1.f / (1.f + cosine);
+    return true;
+}
+void turnMatrix(u32 rows, const Turn& t) {
+    for (u32 r = 0; r < 3; r++) {
+        float v[3], o[3];
+        readVec(rows + r * 12, v);
+        t.apply(v, o);
+        for (u32 i = 0; i < 3; i++) wr32(rows + r * 12 + i * 4, fbits(o[i]));
+    }
+}
+}  // namespace
+
+// (r3 is the caller's own copy of the gun's matrix)
+static void aimShot(u32 rows, const char* what) {
+    Turn t;
+    if (!crosshairTurn(playerCraft(), t)) return;
+    turnMatrix(rows, t);
+    static const bool log = envFlag("R2_GYRO_LOG");
+    if (!log) return;
+    float f[3], a[3];
+    readVec(rows + 0x18, f), readVec(playerCraft() + 0x84 + 0x18, a);
+    const u32 cam = rd32(GA(0x80095D80u));
+    float l[3], u[3], v[3], e[3], g[3];
+    readVec(cam, l), readVec(cam + 0x0C, u), readVec(cam + 0x18, v), readVec(cam + 0x24, e), readVec(rows + 0x24, g);
+    // where the shot will be 320 units on, in half screen heights, against the crosshair
+    const float p1 = float(s2d(rd32(cam + 0xA4 + 0x14)));
+    for (int i = 0; i < 3; i++) g[i] += f[i] * 320.f - e[i];
+    float x = 0.f, y = 0.f;
+    gyro::crosshair(x, y);
+    logf("gyro", "%s: %.1f degrees off the nose, 320 units on at %.2f, %.2f (crosshair %.2f, %.2f)", what,
+         std::acos(std::clamp(dot3(f, a), -1.f, 1.f)) * 57.29578f, -dot3(g, l) / dot3(g, v) * p1, dot3(g, u) / dot3(g, v) * p1, x, y);
+}
+
+void hle_BoltFire(Ctx& c) {  // (only the player's guns call it)
+    aimShot(c.r[3], "bolt");
+    ORIG(BoltFire)(c);
+}
+
+void hle_TorpedoFire(Ctx& c) {
+    if (const u32 craft = playerCraft(); craft && c.r[5] == rd32(craft + 0x14)) aimShot(c.r[3], "torpedo");
+    ORIG(TorpedoFire)(c);
+}
+
 void hle_ReticleDraw(Ctx& c) {
     static bool logged = false;
     if (!logged) {
         logged = true;
         logf("wide", "flight reticle drawn in screen space");
     }
+    Turn t;
+    u32 rows = 0, keep[9];
+    if (const u32 craft = playerCraft(); crosshairTurn(craft, t)) {
+        rows = craft + 0x84;
+        for (u32 i = 0; i < 9; i++) keep[i] = rd32(rows + i * 4);
+        turnMatrix(rows, t);
+    }
     gatherBp(0x7E5C5221);
     ORIG(ReticleDraw)(c);
+    if (rows)
+        for (u32 i = 0; i < 9; i++) wr32(rows + i * 4, keep[i]);
     gatherBp(0x7E5C5220);
 }
 
@@ -2429,6 +2563,276 @@ void hleAfterLoad() {
         const u32 i = s_oldAspectCount.fetch_add(1, std::memory_order_relaxed);
         s_oldAspects[i % 8].store(f, std::memory_order_relaxed);
     }
+}
+
+// --- Let voice lines finish (setting finishVoices; feature request, discussion #95) -------------
+// A scene starting (SceneStart 0x7FD52A58) stops the voice lines playing, on the GameCube too: Lando's
+// "Only the fighters are attacking. I wonder what those Star Destroyers are waiting for" and Ackbar's
+// "We can't repel firepower of that magnitude" end in the middle. The game leaves the voices alone
+// there while its audio commentary runs, so its sound code copes with a line reaching into the next
+// scene; with the option every line does: the scene's own first line waits for it in the queue. Lines
+// still waiting in the queue are dropped as before. A scene the player skips takes its line along.
+// Ackbar's line needs two things more. The scenes queue each line for the moment the one before
+// ends, but VoiceUpdate waits for the stream, which runs out only one or two half buffers (0.75 s
+// each) after the sound: seven lines into the scene his never got its turn. So during a scene a
+// line whose sound is over lets the next one start, in the other stream. And his line ends with
+// the scene, where the game shuts the voices down to load the mission's next part
+// (VoiceShutdown 0x7FD52520, on a black screen): that waits for it, a few seconds at most.
+namespace {
+bool s_sceneChange = false;  // inside SceneStart / SceneEnd, letting the line finish
+u64 s_sceneEndTb = 0;        // a scene ended by itself, its line allowed to finish
+u32 s_line = ~0u;            // the line being spoken (its stream's handle), since when, how long
+u64 s_lineTb = 0;
+double s_lineSecs = 0.0;
+
+// the voice entry of a line being spoken (manager 0x7FE1C1D8: two streams of 112 bytes), -1 none
+s32 linePlaying() {
+    for (u32 i = 0; i < 2; i++) {
+        const u32 stream = GA(0x7FE1C1D8u) + i * 112;
+        if (rd8(stream)) return s32(rd32(stream + 4));
+    }
+    return -1;
+}
+// the line the queue waits for ([manager + 0x110]); its stream's index, -1 none
+int trackLine() {
+    const u32 mgr = GA(0x7FE1C1D8u), cur = rd32(mgr + 0x110);
+    if (cur == ~0u) return -1;
+    for (int i = 0; i < 2; i++) {
+        const u32 stream = mgr + u32(i) * 112;
+        if (!rd8(stream) || rd32(stream + 4) != cur) continue;
+        if (cur != s_line) s_line = cur, s_lineTb = 0;
+        if (!s_lineTb && rd8(stream) == 3) {  // (2 while its first half buffers are read)
+            s_lineTb = tbNow();
+            // the voice directory: 56 bytes a line, the rate in the first word's low half; the
+            // stream's size in bytes of DSP ADPCM (8 bytes, 14 samples)
+            const u32 rate = rd32(rd32(rd32(GA(0x80096290u)) + 4) + rd16(stream + 8) * 56u) & 0xFFFF;
+            s_lineSecs = rate ? double(rd32(stream + 0x58)) / 8.0 * 14.0 / double(rate) : 0.0;
+        }
+        return i;
+    }
+    return -1;
+}
+bool lineOver() { return s_lineTb && double(tbNow() - s_lineTb) / double(kTbClock) > s_lineSecs + 0.05; }
+
+bool letLinesFinish() {
+    const bool skipped = s_skip || s_nativeSceneSkip || (s_sceneSkipTb && tbNow() - s_sceneSkipTb < 2 * kTbClock);
+    return settings::get().finishVoices && !skipped;
+}
+}  // namespace
+
+void hle_SceneStart(Ctx& c) {
+    const s32 line = linePlaying();
+    s_sceneChange = letLinesFinish();
+    if (line >= 0) logf("voice", "scene %u starts during line %d: %s", c.r[3], line + 1, s_sceneChange ? "it finishes" : "cut off");
+    ORIG(SceneStart)(c);
+    s_sceneChange = false;
+}
+
+void hle_SceneEnd(Ctx& c) {
+    s_sceneChange = letLinesFinish();
+    s_sceneEndTb = s_sceneChange ? tbNow() : 0;
+    ORIG(SceneEnd)(c);
+    s_sceneChange = false;
+}
+
+void hle_VoiceUpdate(Ctx& c) {
+    if (settings::get().finishVoices && rd8(GA(0x7FE1C370u) + 0x59)) {  // a scene runs
+        const u32 mgr = GA(0x7FE1C1D8u);
+        // (with lines waiting, and the other stream free to take the next: a line that finds none is lost)
+        if (const int i = trackLine(); i >= 0 && lineOver() && rd8(mgr + 0xEC) != rd8(mgr + 0xED) && !rd8(mgr + u32(1 - i) * 112))
+            wr32(mgr + 0x110, ~0u);
+    }
+    ORIG(VoiceUpdate)(c);
+}
+
+void hle_VoiceShutdown(Ctx& c) {
+    if (s_sceneEndTb && tbNow() - s_sceneEndTb < kTbClock && letLinesFinish() && trackLine() >= 0 && !lineOver()) {
+        const u64 from = tbNow();
+        {
+            GuestFrame frame(c);
+            // a retrace at a time (VIWaitForRetrace), as the function itself waits further on
+            while (trackLine() >= 0 && !lineOver() && tbNow() - from < 5 * kTbClock) dispatch(c, GA(0x8003C448u));
+        }
+        logf("voice", "the scene's last line finishes first: %.2f s", double(tbNow() - from) / double(kTbClock));
+    }
+    s_sceneEndTb = 0;
+    ORIG(VoiceShutdown)(c);
+}
+
+void hle_VoiceStopAll(Ctx& c) {
+    if (!s_sceneChange) ORIG(VoiceStopAll)(c);
+}
+
+void hle_VoiceStopCategory(Ctx& c) {
+    if (!s_sceneChange) ORIG(VoiceStopCategory)(c);
+}
+
+// --- Medal progress (setting medalProgress; feature request, discussion #99) -------------------
+// The mission's numbers so far against what the best medal still within reach asks for, in flight
+// or on the pause screen. The numbers are the ones MissionResults would put in its record now (the
+// running stats 0x7FDF04F0; see hle_MissionResults), compared as MedalRank (0x7FD765F4) does: time
+// in whole seconds, friendlies lost and lives lost at most, enemies destroyed, accuracy and
+// targeting computer efficiency at least; in mission 15 (Endurance) the friendlies field counts
+// the waves destroyed (stats +0x54), at least. Time, friendlies, lives and the targeting computer
+// only get worse, so a medal they miss is out of reach; kills and accuracy can still come.
+// What the medals ask for is the resource "medalreqs", which the front end loads each time it
+// starts (FrontEndInit, object +0x40): kept in the port's scratch memory, so save states made in a
+// mission have it too. 54 records: the last mission's three (17) keep their times unconverted, as
+// the game itself reads them.
+namespace {
+constexpr u32 kMedalReqs = kPortScratch + 0x800, kMedalMagic = 0x4D524551;  // "MREQ", then the records
+constexpr u32 kMedalMissions = 18, kMedalRecord = 20, kWavesMission = 15;
+
+struct MedalNumbers {
+    u32 secs = 0, destroyed = 0, accuracy = 0, friendlies = 0, lives = 0;  // (mission 15: friendlies = waves)
+    float targeting = 0.f;
+};
+std::mutex s_medalMu;
+MedalOverlay s_medal;
+
+u32 medalSecs(float minutes) {  // MedalRank's whole seconds
+    const s32 m = s32(minutes);
+    return u32(m * 60 + s32((minutes - float(m)) * 60.f));
+}
+
+MedalNumbers medalGoal(u32 mission, int tier) {
+    const u32 rec = kMedalReqs + 4 + (mission * 3 + u32(tier) - 2) * kMedalRecord;
+    MedalNumbers g;
+    g.secs = medalSecs(float(s2d(rd32(rec))));
+    g.destroyed = rd16(rec + 4), g.accuracy = rd16(rec + 6), g.friendlies = rd16(rec + 8);
+    g.lives = rd32(rec + 12);
+    g.targeting = float(s2d(rd32(rec + 16)));
+    return g;
+}
+
+MedalNumbers medalNow(Ctx& c, u32 mission) {
+    const u32 stats = GA(0x7FDF04F0u);
+    const auto percent = [&](u32 fn) {
+        GuestFrame frame(c);
+        c.r[3] = stats, c.r[4] = 0, c.r[5] = 0;
+        dispatch(c, fn);
+        return float(c.f[1]);
+    };
+    MedalNumbers n;
+    float minutes = float(s2d(rd32(stats + 0x24))) / 60.f;
+    if (settings::get().missionTimeNoCutscenes) minutes = std::max(0.f, minutes - float(s_cutsceneSecs / 60.0));
+    n.secs = medalSecs(minutes);
+    n.destroyed = rd32(stats + 0x14);
+    n.accuracy = u32(std::clamp(s32(percent(GA(0x7FC46644u))), 0, 0xFFFF));  // StatsAccuracy
+    n.friendlies = rd32(stats + (mission == kWavesMission ? 0x54 : 0x1C));
+    n.lives = rd32(stats + 0x20);
+    n.targeting = percent(GA(0x7FC467C0u));  // StatsTargeting
+    if (settings::get().perfectStats) {  // what hle_MissionResults will report
+        n.secs = 1;
+        n.destroyed = std::max(rd32(stats + 0x10), n.destroyed);
+        n.accuracy = 100, n.lives = 0, n.targeting = 100.f;
+        if (mission != kWavesMission) n.friendlies = 0;
+    }
+    return n;
+}
+
+const char* medalName(int tier) { return tier == 4 ? "gold" : tier == 3 ? "silver" : tier == 2 ? "bronze" : "none"; }
+}  // namespace
+
+void hle_FrontEndInit(Ctx& c) {
+    const u32 frontEnd = c.r[3];
+    ORIG(FrontEndInit)(c);
+    const u32 reqs = rd32(frontEnd + 0x40);
+    if (reqs < 0x7FC00000u || reqs >= 0x82000000u) return;
+    for (u32 i = 0; i < kMedalMissions * 3 * kMedalRecord; i += 4) wr32(kMedalReqs + 4 + i, rd32(reqs + i));
+    static bool logged = false;
+    if (!logged) logf("medal", "the medals' requirements read (%08X)", reqs);
+    if (!logged && envFlag("R2_MEDAL_LOG"))
+        for (u32 m = 0; m < kMedalMissions; m++)
+            for (int t = 4; t >= 2; t--) {
+                const MedalNumbers g = medalGoal(m, t);
+                logf("medal", "mission %2u %-6s: %u:%02u, %u destroyed, %u%%, %u %s, %u lives lost, targeting %.0f%%", m, medalName(t),
+                     g.secs / 60, g.secs % 60, g.destroyed, g.accuracy, g.friendlies, m == kWavesMission ? "waves" : "friendlies lost",
+                     g.lives, g.targeting);
+            }
+    logged = true;
+    wr32(kMedalReqs, kMedalMagic);
+}
+
+static void medalFrame(Ctx& c, u32 craft, bool cinematic) {
+    static int lastTier = 0;
+    static u32 lastMission = ~0u;
+    static float lastClock = 0.f;
+    static u64 droppedTb = 0;
+    static int dropped = 0;
+    const settings::MedalProgress want = settings::get().medalProgress;
+    const bool paused = rd32(GA(0x7FDE8668u)) == 2;
+    // a mission (game mode 3, not the attract demo) with the player's craft in it, not ending
+    const bool inMission = craft && !s_skip && rd32(GA(0x7FDE8254u)) == 3 && rd8(GA(0x800962EFu)) != 5 && rd8(GA(0x7FDE821Au)) == 0;
+    const u32 mission = rd32(GA(0x7FDE822Cu));
+    MedalOverlay o;
+    if (want != settings::MedalProgress::Off && inMission && mission < kMedalMissions && rd32(kMedalReqs) == kMedalMagic) {
+        const MedalNumbers n = medalNow(c, mission);
+        const bool waves = mission == kWavesMission;
+        const auto lost = [&](const MedalNumbers& g) {
+            return n.secs > g.secs || (!waves && n.friendlies > g.friendlies) || n.lives > g.lives || n.targeting < g.targeting;
+        };
+        int tier = 4;
+        while (tier > 2 && lost(medalGoal(mission, tier))) tier--;
+        const MedalNumbers g = medalGoal(mission, tier);
+        // (a mission without medals has empty records)
+        if (g.secs) {
+            const float ran = float(s2d(rd32(GA(0x7FDF04F0u) + 0x24)));
+            // (from the mission clock's first tick: not over the loading before the crawl)
+            o.active = ran > 0.f && (paused || (want == settings::MedalProgress::Always && !cinematic));
+            o.paused = paused;
+            o.tier = tier;
+            o.gone = lost(g);
+            const u32 progress = GA(0x7FE1C4A0u);
+            o.held = rd8(progress + rd8(progress + 2) * 288u + 0x0C + mission) >= tier;
+            using R = MedalOverlay;
+            const auto row = [&](int i, const char* label, R::State st, const char* fmt, auto now, auto goal) {
+                o.rows[i].label = label;
+                o.rows[i].state = st;
+                snprintf(o.rows[i].now, sizeof o.rows[i].now, fmt, now);
+                snprintf(o.rows[i].goal, sizeof o.rows[i].goal, fmt, goal);
+            };
+            const auto clock = [](char* b, size_t len, u32 s) { snprintf(b, len, "%u:%02u", s / 60, s % 60); };
+            const auto atMost = [](bool ok) { return ok ? R::Met : R::Lost; };
+            const auto atLeast = [](bool ok) { return ok ? R::Met : R::Open; };
+            o.rows[0].label = "TIME";
+            o.rows[0].state = n.secs > g.secs ? R::Lost : n.secs + 30 >= g.secs ? R::Close : R::Met;
+            clock(o.rows[0].now, sizeof o.rows[0].now, n.secs);
+            clock(o.rows[0].goal, sizeof o.rows[0].goal, g.secs);
+            row(1, "ENEMIES", atLeast(n.destroyed >= g.destroyed), "%u", n.destroyed, g.destroyed);
+            row(2, "ACCURACY", atLeast(n.accuracy >= g.accuracy), "%u%%", n.accuracy, g.accuracy);
+            if (waves) row(3, "WAVES", atLeast(n.friendlies >= g.friendlies), "%u", n.friendlies, g.friendlies);
+            else row(3, "FRIENDLIES LOST", atMost(n.friendlies <= g.friendlies), "%u", n.friendlies, g.friendlies);
+            row(4, "LIVES LOST", atMost(n.lives <= g.lives), "%u", n.lives, g.lives);
+            row(5, "TARGETING", atMost(n.targeting >= g.targeting), "%.0f%%", n.targeting, g.targeting);
+            // a medal just went out of reach: said for 5 s (not at a mission's start, a retry, a state load)
+            const int rank = o.gone ? 1 : tier;
+            if (mission != lastMission || ran < lastClock || ran > lastClock + 1.f) droppedTb = 0;
+            else if (rank < lastTier) {
+                droppedTb = tbNow();
+                dropped = lastTier;
+                logf("medal", "%s out of reach at %u:%02u (friendlies lost %u, lives lost %u, targeting %.0f%%)", medalName(lastTier),
+                     n.secs / 60, n.secs % 60, waves ? 0 : n.friendlies, n.lives, n.targeting);
+            }
+            lastTier = rank, lastMission = mission, lastClock = ran;
+            o.dropped = droppedTb && tbNow() - droppedTb < 5 * kTbClock ? dropped : 0;
+            static const bool log = envFlag("R2_MEDAL_LOG");
+            static u64 logTb = 0;
+            if (log && tbNow() - logTb > 5 * kTbClock) {
+                logTb = tbNow();
+                logf("medal", "mission %u, %s%s%s: %u s, %u destroyed, %u%%, %u, %u lives, %.1f%%%s", mission, medalName(tier),
+                     o.gone ? " gone" : "", o.held ? " held" : "", n.secs, n.destroyed, n.accuracy, n.friendlies, n.lives, n.targeting,
+                     o.active ? "" : " (not shown)");
+            }
+        }
+    }
+    std::lock_guard lk(s_medalMu);
+    s_medal = o;
+}
+
+MedalOverlay medalOverlay() {
+    std::lock_guard lk(s_medalMu);
+    return s_medal;
 }
 
 // Every disc but the USA one (config/<ID>/hooks.txt): one build with all seven text sets, which
