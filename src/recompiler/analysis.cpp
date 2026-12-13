@@ -100,6 +100,11 @@ bool Config::load(const std::string& dir, const std::string& extraDir) {
             nativeAddrs = i >= usaLines;
             if (l.size() < 2) continue;
             uint32_t a;
+            if (l[0] == "restores") {  // (only makes the code faster: a release without the address goes without)
+                if (resolve(l[1], a)) restores.insert(a);
+                else notes.push_back("restores " + l[1] + ": no " + region + " address for it");
+                continue;
+            }
             if (!resolve(l[1], a)) {
                 fprintf(stderr, "hooks.txt: unknown symbol %s%s\n", l[1].c_str(),
                         region == "GSWE64" ? "" : (" (or no " + region + " address for it in addrmap.txt)").c_str());
@@ -200,7 +205,13 @@ bool Analysis::findJumpTable(uint32_t bctr, JumpTable& jt) const {
     int idxReg = -1;
     if (findBase(ra, table)) idxReg = rb;
     else if (findBase(rb, table)) idxReg = ra;
-    else return false;
+    else if (auto it = tableBases_.find(lwzxPc); it != tableBases_.end()) {
+        // (which of the two is the index shows in the shift that scales it)
+        table = it->second;
+        idxReg = rb;
+        for (uint32_t p = lwzxPc - 4; p >= lwzxPc - 32; p -= 4)
+            if (op(img_.word(p)) == 21 && int(rA(img_.word(p))) == ra) idxReg = ra;
+    } else return false;
     // The scaled index usually comes from slwi idx, rI, 2 (rlwinm idx, rI, 2, 0, 29).
     int rawIdx = idxReg;
     {
@@ -513,4 +524,40 @@ void Analysis::run() {
                          jt.targets.size());
                 notes.push_back(buf);
             }
+}
+
+std::set<uint32_t> Analysis::calledEntries() const {
+    std::set<uint32_t> s{img_.entry};
+    s.insert(cfg_.extraEntries.begin(), cfg_.extraEntries.end());
+    for (auto& [e, f] : funcs)
+        for (uint32_t a : f.insns) {
+            const uint32_t w = img_.word(a);
+            if (flowOf(w) == Flow::Call) s.insert(op(w) == 18 ? bTarget(w, a) : bcTarget(w, a));
+        }
+    return s;
+}
+
+bool Analysis::refine(const std::map<uint32_t, uint32_t>& bases, const std::set<uint32_t>& drop) {
+    const size_t n0 = tableBases_.size(), e0 = entries.size();
+    tableBases_.insert(bases.begin(), bases.end());
+    const std::set<uint32_t> called = calledEntries();
+    for (uint32_t e : drop)
+        if (!called.count(e)) entries.erase(e);
+    if (tableBases_.size() == n0 && entries.size() == e0) return false;
+    for (bool changed = true; changed;) {
+        changed = false;
+        funcs.clear();
+        for (uint32_t e : entries) {
+            Function f;
+            if (walk(e, &f, nullptr, false)) funcs[e] = std::move(f);
+        }
+        for (auto& [e, f] : funcs)
+            for (auto& [pc, jt] : f.tables)
+                for (uint32_t t : jt.targets)
+                    if (!called.count(t) && entries.erase(t)) changed = true;
+    }
+    char b[160];
+    snprintf(b, sizeof b, "refined: %zu more jump tables, %zu entries inside functions dropped", tableBases_.size() - n0, e0 - entries.size());
+    notes.push_back(b);
+    return true;
 }

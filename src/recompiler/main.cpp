@@ -55,6 +55,17 @@ int main(int argc, char** argv) {
         printf("  %-4s %08X-%08X %s\n", s.name.c_str(), s.addr, s.end(), s.text ? "text" : "data");
     Analysis an(img, cfg);
     an.run();
+    // The register analysis sees jump tables and false entries the first pass cannot
+    {
+        NodeText text;
+        for (int round = 0; round < 12; round++) {
+            flow::Program p(img, an, cfg, text);
+            std::set<uint32_t> inside;
+            std::map<uint32_t, uint32_t> bases;
+            p.check(inside, bases);
+            if (!an.refine(bases, inside)) break;
+        }
+    }
 
     std::filesystem::create_directories(argv[3]);
     Emitter em(img, an, cfg);
@@ -75,6 +86,7 @@ int main(int argc, char** argv) {
             lst << "\n";
         }
         for (auto& n : an.notes) lst << "# " << n << "\n";
+        for (auto& n : em.program().notes) lst << "# " << n << "\n";
     }
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     printf("r2recomp: %zu functions, %zu instructions (with overlap), %zu jump tables, %zu notes, %.1fs\n",

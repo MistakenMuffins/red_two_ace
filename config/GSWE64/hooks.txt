@@ -6,6 +6,9 @@
 #   idle    head of a spin-wait loop: its back-edge blocks the host thread until an event
 #           is due instead of spinning (the loop can only end through an interrupt)
 #   nopoll  loop head whose back-edges take no interrupts (the loop sleeps; see below)
+#   restores  the function leaves r1, r2, r13-r31, f14-f31 and cr2-cr4 as its callers had them, though
+#           the recompiler cannot prove it (src/recompiler/flow.cpp; build/<...>/gen/<ID>/functions.txt
+#           lists the ones it cannot): callers then keep them in locals across the call
 
 # OS context switching runs on host fibers (src/runtime/threads.cpp)
 savectx OSSaveContext
@@ -104,3 +107,10 @@ hle     MawShieldPanelHit
 hle     CraftMask
 hle     AllMissionsMedal
 hle     MissionMedal
+
+# Hand-written SDK code the recompiler cannot prove (the callers of these are hundreds of functions)
+restores 8000A3D4   # calls a runtime module with its own r2, and loads r2 back from a global
+restores 800296C8   # waits for the L2 cache, testing with cr2
+restores 8002C780   # OSResetSystem's halves (the frame is made in one, undone in the other)
+restores 8002C7AC
+restores 8004E16C   # MetroTRK: only with a debugger attached

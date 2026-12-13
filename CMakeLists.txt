@@ -86,6 +86,7 @@ set(R2_HOST_RECOMP "" CACHE FILEPATH "a recompiler built for the build machine (
 add_executable(r2recomp
     src/recompiler/main.cpp
     src/recompiler/analysis.cpp
+    src/recompiler/flow.cpp
     src/recompiler/emit.cpp
     src/recompiler/ppc.cpp
     src/common/disc_image.cpp)
@@ -213,6 +214,25 @@ else()
     set(_r2_fp "-ffp-contract=off")
 endif()
 target_compile_options(r2game PRIVATE ${_r2_arch} ${_r2_fp})
+# (square roots inline, not through the C library for errno's sake)
+if(MSVC)
+    target_compile_options(r2game PRIVATE /clang:-fno-math-errno)
+else()
+    target_compile_options(r2game PRIVATE -fno-math-errno)
+endif()
+# Guest memory mapped directly on Linux x86-64 (src/runtime/ctx.h R2_FASTMEM, vm.cpp); OFF: the
+# software TLB of the other platforms there too (R2_RWATCH needs it).
+option(R2_FASTMEM "Linux x86-64: map the game's virtual memory directly" ON)
+# R2_WATCH / R2_WATCH_VALUE in the recompiled code: a check at every store, so only in builds for it
+option(R2_DEBUG_STORES "recompiled code reports its stores to R2_WATCH" OFF)
+set(_r2_mem_defs "")
+if(NOT R2_FASTMEM)
+    list(APPEND _r2_mem_defs R2_NO_FASTMEM=1)
+endif()
+if(R2_DEBUG_STORES)
+    list(APPEND _r2_mem_defs R2_STORE_WATCH=1)
+endif()
+target_compile_definitions(r2game PUBLIC ${_r2_mem_defs})
 
 # --- rcheevos (RetroAchievements client): extern/rcheevos, MIT ------------------------------
 file(GLOB R2_RCHEEVOS_SOURCES

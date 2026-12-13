@@ -420,9 +420,11 @@ u64 g_safepoints = 0, g_exceptions = 0;  // R2_GX_LOG statistics
 
 void safepoint(Ctx& c, u32 pc) {
     g_safepoints++;
+    pipeSync();
     // a save state request: the snapshot is taken here, with only recompiled frames (and the
     // runtime's own exception / page fault frames) below
-    if (state::g_pending) [[unlikely]] state::service(c);
+    // (not while a page fault is being handled: on Linux that runs inside a signal handler)
+    if (state::g_pending && !g_vmFaults) [[unlikely]] state::service(c);
     g_irqPending = 0;
     runDueEvents();
     if (!(c.msr & kMsrEE)) return;
