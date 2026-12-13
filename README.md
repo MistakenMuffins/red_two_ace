@@ -92,7 +92,9 @@ to Steam as a non-Steam game. The first start on a Deck is fullscreen with the p
 as the screen. Settings, saves, states and logs live in `~/.local/share/Red Two/`.
 SteamOS keeps the CPU near its base clock unless a game asks for more, so Red Two asks for full
 speed while it runs (F1, DISPLAY -> PERFORMANCE, "Full CPU speed", on by default) and puts the old
-setting back when it quits; off, the busiest missions drop below 60 fps on a Deck.
+setting back when it quits. Measured on a Deck OLED without a frame limit, the two busiest missions
+tested, Battle of Hoth and Prisons of the Maw, run at 110 to 144 fps; 60 fps needs about half of that
+and uses less battery, and an OLED Deck's 90 Hz screen has room for "Frame rate" 90.
 
 ## Building (macOS, Apple Silicon)
 
@@ -365,7 +367,10 @@ instead, where others can upvote them; if someone asked already, upvote theirs.
 `tools/rvz.py` and `src/common/disc_image.cpp` read the disc; the recompiler (`src/recompiler`)
 finds the game's functions in `main.dol` without symbols and writes them out as C++ - including the
 second executable the game hides inside `main.dol` and runs from its own demand-paged virtual
-memory. The runtime (`src/runtime`) stands in for the console: the CPU state and MMU, threads on
+memory. It follows registers and stack slots through the whole program (`flow.cpp`), so that the C++
+keeps the game's registers in local variables and the compiler can optimize them like any other code;
+on Linux the game's virtual memory is mapped where the code reads it, so that a load is one
+instruction. The runtime (`src/runtime`) stands in for the console: the CPU state and MMU, threads on
 host fibers, the GameCube's hardware at the register level (video, disc, audio DSP, ARAM, memory
 card, controllers), and a bridge that hands the GPU command stream to
 [Aurora](https://github.com/encounter/aurora) for rendering. Names we gave the game's functions are

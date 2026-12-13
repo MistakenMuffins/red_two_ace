@@ -29,7 +29,7 @@
 7FC8DE3C 7FC8E018 # code 7FC8DE3C+0 -> 7FC8E018+0 (unique, same); CameraHFovAtan
 7FC924B8 7FC92694 # code 7FC924B8+0 -> 7FC92694+0 (unique, same); TerrainHull
 7FC92B7C 7FC92D58 # code 7FC92B7C+0 -> 7FC92D58+0 (unique, same); TerrainRows
-7FC94678 7FC94944 # code 7FC94678+0 -> 7FC94944+0 (order-diff, aligned 0.96); ScriptRun
+7FC94678 7FC94944 # code 7FC94678+0 -> 7FC94944+0 (order-diff, aligned 0.99); ScriptRun
 7FC96B0C 7FC96DB8 # code 7FC96B0C+0 -> 7FC96DB8+0 (unique, same); ScriptRunPerFrame
 7FCB9458 7FCB9758 # code 7FCB9458+0 -> 7FCB9758+0 (unique, same); AllMissionsMedal
 7FCB94E4 7FCB97E4 # code 7FCB94E4+0 -> 7FCB97E4+0 (unique, same); MissionMedal
@@ -99,25 +99,25 @@
 7FDD1CD0 7FDD4B78 # data exact (4 of 4 votes); hle_game.cpp
 7FDE3428 7FDE63D0 # data exact (2 of 2 votes); hle_game.cpp
 7FDE6990 7FDE9F38 # manual: SELECT MISSION's state table (refund, hle_game.cpp): the address the lis/addi at 7FD8083C builds, the counterpart of the USA's 7FD7F714 (the matcher's data votes picked another release's)
-7FDE8000 7FDEB000 # data exact (1291 of 1291 votes); cpu.cpp
-7FDE821A 7FDEB21A # data exact (8 of 8 votes); hle_game.cpp
-7FDE822C 7FDEB230 # data exact (260 of 260 votes); hle_game.cpp
-7FDE8230 7FDEB234 # data exact (122 of 122 votes); hle_game.cpp
+7FDE8000 7FDEB000 # data exact (1325 of 1325 votes); cpu.cpp
+7FDE821A 7FDEB21A # data exact (11 of 11 votes); hle_game.cpp
+7FDE822C 7FDEB230 # data exact (271 of 271 votes); hle_game.cpp
+7FDE8230 7FDEB234 # data exact (128 of 128 votes); hle_game.cpp
 7FDE8254 7FDEB258 # data exact (21 of 21 votes); hle_game.cpp menu.cpp
 7FDE8258 7FDEB25C # data exact (26 of 26 votes); hle_game.cpp
-7FDE825C 7FDEB260 # data exact (11 of 11 votes); hle_game.cpp
+7FDE825C 7FDEB260 # data exact (12 of 12 votes); hle_game.cpp
 7FDE8270 7FDEB274 # data exact (1 of 1 votes); hle_game.cpp
-7FDE8271 7FDEB275 # data exact (1 of 1 votes); hle_game.cpp
-7FDE8274 7FDEB278 # data exact (2 of 2 votes); hle_game.cpp
+7FDE8271 7FDEB275 # data exact (2 of 2 votes); hle_game.cpp
+7FDE8274 7FDEB278 # data exact (3 of 3 votes); hle_game.cpp
 7FDE8288 7FDEB28C # data exact (89 of 89 votes); hle_game.cpp
-7FDE8294 7FDEB338 # data exact (69 of 69 votes); hle_game.cpp
-7FDE82A4 7FDEB348 # data exact (41 of 41 votes); hle_game.cpp
+7FDE8294 7FDEB338 # data exact (71 of 71 votes); hle_game.cpp
+7FDE82A4 7FDEB348 # data exact (43 of 43 votes); hle_game.cpp
 7FDE85C8 7FDEB668 # data exact (5 of 5 votes); hle_game.cpp
 7FDE8660 7FDEB700 # data exact (7 of 7 votes); hle_game.cpp
 7FDE8668 7FDEB708 # data exact (18 of 18 votes); hle_game.cpp
-7FDECF10 7FDEFFC0 # data exact (385 of 385 votes); hle_game.cpp
-7FDEFE14 7FDF2EC4 # data exact (680 of 680 votes); hle_game.cpp
-7FDF04F0 7FDF35A0 # data exact (135 of 135 votes); hle_game.cpp
+7FDECF10 7FDEFFC0 # data exact (396 of 396 votes); hle_game.cpp
+7FDEFE14 7FDF2EC4 # data exact (746 of 746 votes); hle_game.cpp
+7FDF04F0 7FDF35A0 # data exact (139 of 139 votes); hle_game.cpp
 7FDF5E60 7FDF8F10 # data exact (157 of 157 votes); hle_game.cpp
 7FE0C670 7FE0F724 # data exact (4 of 4 votes); hw.cpp
 7FE19510 7FE1C5C0 # data exact (30 of 30 votes); hle_game.cpp
@@ -136,6 +136,7 @@
 800098EC 80007838 # code 800098EC+0 -> 80007838+0 (unique, same); VMInstallDsiVector
 800099A4 800078F0 # code 800099A4+0 -> 800078F0+0 (unique, same); VMIsiEntry
 80009AE4 80007A30 # code 80009AE4+0 -> 80007A30+0 (unique, same); VMInstallIsiVector
+8000A3D4 80008320 # code 8000A3D4+0 -> 80008320+0 (unique, same); hooks.txt restores
 8001386C 800117B8 # code 8001386C+0 -> 800117B8+0 (unique, same); hle_game.cpp
 80013AC0 80011A0C # code 80013AC0+0 -> 80011A0C+0 (unique, same); hle_game.cpp
 8001D9EC 8001B938 # code 8001D9EC+0 -> 8001B938+0 (unique, same); salBuildCommandList
@@ -143,7 +144,8 @@
 80026A74 800249C0 # code 80026A74+0 -> 800249C0+0 (unique, same); dspResumeCallback
 80026CB4 80024C00 # code 80026CB4+0 -> 80024C00+0 (unique, same); salCtrlDsp
 80027BD8 80025B24 # code 80027BD8+0 -> 80025B24+0 (unique, same); PPCHalt
-80028288 80026354 # code 80028288+0 -> 80026354+0 (unique, same); OSDefaultExceptionHandler
+80028288 80026354 # code 80028284+4 -> 80026350+4 (unique, same); OSDefaultExceptionHandler
+800296C8 80027778 # code 800296C8+0 -> 80027778+0 (unique, same); hooks.txt restores
 80029C18 80027CC8 # code 80029C18+0 -> 80027CC8+0 (unique, same); OSSetCurrentContext
 80029C74 80027D24 # code 80029C74+0 -> 80027D24+0 (order, same); OSGetCurrentContext
 80029C80 80027D30 # code 80029C80+0 -> 80027D30+0 (unique, same); OSSaveContext
@@ -151,29 +153,32 @@
 80029DD8 80027E88 # code 80029DD8+0 -> 80027E88+0 (unique, same); OSGetStackPointer
 80029DE0 80027E90 # code 80029DE0+0 -> 80027E90+0 (unique, same); OSClearContext
 80029E04 80027EB4 # code 80029E04+0 -> 80027EB4+0 (unique, same); OSInitContext
-80029EC0 ???????? # function 80029EC0 not matched; OSDumpContext
+80029EC0 80027F70 # code 80029EC0+0 -> 80027F70+0 (unique, same); OSDumpContext
 8002A234 800282E4 # code 8002A234+0 -> 800282E4+0 (unique, same); OSReport
 8002BBF4 80028704 # code 8002BBF4+0 -> 80028704+0 (unique, same); OSDisableInterrupts
 8002BC08 80028718 # code 8002BC08+0 -> 80028718+0 (unique, same); OSEnableInterrupts
 8002BC1C 8002872C # code 8002BC1C+0 -> 8002872C+0 (unique, same); OSRestoreInterrupts
+8002C780 800295B8 # code 8002C780+0 -> 800295B8+0 (unique, same); hooks.txt restores
+8002C7AC 800295E4 # code 8002C7AC+0 -> 800295E4+0 (unique, same); hooks.txt restores
 8002E724 8002AEBC # code 8002E5EC+138 -> 8002AD84+138 (order-diff, aligned 0.99); hooks.txt idle
 8002FEA4 8002C340 # code 8002FEA4+0 -> 8002C340+0 (unique, same); MTXPerspective
 80039120 80036284 # code 80039120+0 -> 80036284+0 (order-diff, aligned 0.96); DVDReadAsyncPrio
 8003C448 800396A8 # code 8003C448+0 -> 800396A8+0 (order-diff, aligned 0.95); hle_game.cpp
 80041C04 8003E364 # code 80041C04+0 -> 8003E364+0 (unique, same); AISrcInit
+8004E16C 8004A318 # code 8004E16C+0 -> 8004A318+0 (unique, same); hooks.txt restores
 8005348C 8004F638 # code 8005348C+0 -> 8004F638+0 (unique, same); hle_game.cpp
 80068088 80064728 # data exact (7 of 7 votes); hle_game.cpp
 80095CD0 80092BA8 # data exact (78 of 78 votes); vm.cpp
 80095CE4 80092BBC # data exact (30 of 30 votes); vm.cpp
 80095D00 80092BD8 # data exact (4 of 4 votes); vm.cpp
 80095D80 80092C58 # data exact (486 of 486 votes); hle_game.cpp
-80096200 800930E0 # data exact (808 of 808 votes); hle_game.cpp
-80096220 80093100 # data exact (22 of 22 votes); hle_game.cpp
+80096200 800930E0 # data exact (820 of 820 votes); hle_game.cpp
+80096220 80093100 # data exact (24 of 24 votes); hle_game.cpp
 80096282 80093162 # data exact (20 of 20 votes); hle_game.cpp
 80096290 80093170 # data exact (20 of 20 votes); hle_game.cpp
 800962E8 800931C8 # data exact (36 of 36 votes); hle_game.cpp
 800962EC 800931CC # data exact (42 of 42 votes); hle_game.cpp
-800962EF 800931CF # data exact (82 of 82 votes); hle_game.cpp
+800962EF 800931CF # data exact (42 of 42 votes); hle_game.cpp
 80096330 80093210 # data exact (10 of 10 votes); hle_game.cpp
 800965D4 800934B4 # data exact (12 of 12 votes); hw.cpp
 80096C64 80093B7C # data exact (2 of 2 votes); hle_game.cpp

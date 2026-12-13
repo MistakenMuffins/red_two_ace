@@ -1943,6 +1943,21 @@ inline void cpuRelax() {
 #endif
 }
 
+// Commands as they lie in the stream, one after another
+GxSizer s_bridgeSizer;
+void bridgeCommands(const u8* p, u32 len) {
+    for (u32 pos = 0; pos < len;) {
+        const u32 n = u32(s_bridgeSizer.length(p + pos, len - pos));
+        if (!n || n > len - pos) [[unlikely]] {  // (the CP model only hands over complete ones)
+            logf("gx", "bridge: command %02X does not fit its run", p[pos]);
+            return;
+        }
+        if (p[pos] == 0x08) s_bridgeSizer.cp(p[pos + 1], gxBe32(p + pos + 2));
+        if (p[pos] != 0x00 || !s_inFrame) onCommand(p + pos, n);
+        pos += n;
+    }
+}
+
 void workerLoop() {
     t_onWorker = true;
     u64 t = 0;
@@ -1970,7 +1985,7 @@ void workerLoop() {
             if (len == kRingWrap) {
                 t += kRingBytes - off;
             } else {
-                onCommand(s_ring + off + 8, len);
+                bridgeCommands(s_ring + off + 8, len);
                 t += (8 + u64(len) + 7) & ~7ull;
             }
             s_ringDone.store(t, std::memory_order_release);
@@ -2028,18 +2043,26 @@ void workerPush(const u8* p, u32 len) {
     if (s_workerAsleep.load(std::memory_order_relaxed)) s_ringHead.notify_one();
 }
 
-// What must run on the game thread (see above): EFB copies, draw done, draw sync tokens
-bool gameThreadCommand(const u8* p, u32 len) {
-    if (p[0] != 0x61 || len < 5) return false;
-    const u8 reg = p[1];
-    return reg == 0x52 || reg == 0x45 || reg == 0x47 || reg == 0x48;
-}
-
-// gx_fifo.cpp's sink: each command the CP model takes from the FIFO or a display list
+// gx_fifo.cpp's sink: the commands the CP model takes from the FIFO or a display list, in runs.
+// What must run on the game thread (see above), EFB copies, draw done and draw sync tokens, comes
+// alone (gxSyncReg).
 void commandSink(const u8* p, u32 len) {
-    if (!s_workerOn || !s_inFrame || len > kRingBytes / 4 || gameThreadCommand(p, len)) {
+    if (!s_workerOn || (p[0] == 0x61 && gxSyncReg(p[1]))) {
         workerDrain();
-        onCommand(p, len);
+        bridgeCommands(p, len);
+        return;
+    }
+    if (!s_inFrame) {  // the frame starts with the first one
+        workerDrain();
+        const u32 n = std::min(len, u32(s_bridgeSizer.length(p, len)));
+        bridgeCommands(p, n);
+        p += n;
+        len -= n;
+        if (!len) return;
+    }
+    if (!s_inFrame || len > kRingBytes / 4) {
+        workerDrain();
+        bridgeCommands(p, len);
         return;
     }
     workerPush(p, len);
@@ -2355,7 +2378,7 @@ void bridgeAfterLoad() {
         if (!s_cpValid[reg]) continue;
         cmd = {0x08, u8(reg)};
         put32(s_cp[reg]);
-        onCommand(cmd.data(), u32(cmd.size()));
+        bridgeCommands(cmd.data(), u32(cmd.size()));
     }
     for (u32 a = 0; a < kXfShadow; a++) {  // XF, in the blocks the game loaded
         const u32 n = std::min<u32>(s_xfBlock[a], kXfShadow - a);
@@ -2363,13 +2386,13 @@ void bridgeAfterLoad() {
         cmd = {0x10};
         put32(((n - 1) << 16) | a);
         for (u32 i = 0; i < n; i++) put32(s_xfMem[a + i]);
-        onCommand(cmd.data(), u32(cmd.size()));
+        bridgeCommands(cmd.data(), u32(cmd.size()));
     }
     for (u32 reg = 0; reg < 256; reg++) {  // BP
         if (!s_bpValid[reg] || !replayedBp(reg)) continue;
         cmd = {0x61};
         put32((reg << 24) | (s_bp[reg] & 0xFFFFFF));
-        onCommand(cmd.data(), u32(cmd.size()));
+        bridgeCommands(cmd.data(), u32(cmd.size()));
     }
     sendScissor();
     sendProjection();

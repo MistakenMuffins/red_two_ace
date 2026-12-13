@@ -1491,6 +1491,7 @@ static u16 miRead(u32 off) { return mi[(off & 0xFF) / 2]; }
 static void miWrite(u32 off, u16 v) { mi[(off & 0xFF) / 2] = v; }
 
 u32 ioRead(u32 a, int size) {
+    if (g_pipe - g_pipeBuf >= 32) pipeSync();
     if (a < 0xCC000000u) {
         noteAccess("EFB", a, false, 0);
         return 0;
@@ -1522,6 +1523,7 @@ void ioWrite(u32 a, u32 v, int size) {
         gxFifoWrite(v, size);
         return;
     }
+    if (g_pipe - g_pipeBuf >= 32) pipeSync();
     if (a < 0xCC000000u) {
         noteAccess("EFB", a, true, v);
         return;

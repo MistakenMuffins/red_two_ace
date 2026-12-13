@@ -39,6 +39,10 @@ constexpr u32 kPortArena = 0x8F000000, kPortArenaSize = 0x80000;
 // its last 4 KiB: strings the game's text code points at for the port's own text in its menus,
 // and rectangles its functions fill (hle_game.cpp)
 constexpr u32 kPortScratch = kPortArena + kPortArenaSize - 0x1000;
+// The game's pager runs on a stack of its own, after the arena (vm.cpp pageFault): a page fault
+// comes in the middle of a recompiled function, whose stack pointer may be in a host register only
+constexpr u32 kPagerStack = kPortArena + kPortArenaSize, kPagerStackSize = 0x10000;
+constexpr u32 kPortMapped = kPortArenaSize + kPagerStackSize;
 // The game's heap extension: 8 MiB of RAM right after MEM1 (physical 0x01800000-0x01FFFFFF,
 // cached 0x81800000 and uncached 0xC1800000, mapped with MEM1 like a 32 MiB console), which the
 // game is never told about (0x80000028 says 24 MiB) and only gets for an allocation its full
@@ -50,6 +54,9 @@ bool memInit();
 inline bool isMem1(u32 a) { return (a >= 0x80000000u && a < 0x80000000u + kMem1Mapped) || (a >= 0xC0000000u && a < 0xC0000000u + kMem1Mapped); }
 // Physical address (as DMA engines see it) -> host pointer into MEM1, or nullptr.
 u8* physPtr(u32 phys, u32 len);
+#if R2_FASTMEM
+int mem1Fd();  // the memfd MEM1 is mapped from (vm.cpp maps its pages into the VM region)
+#endif
 
 // --- VM region (vm.cpp) ---------------------------------------------------------------
 void vmFlushAll();

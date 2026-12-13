@@ -5,7 +5,18 @@
 // 4 KiB frames in from ARAM on demand. We walk that page table on a TLB miss, keep the
 // referenced/changed bits the game's pager relies on, and deliver page faults to the game's
 // own handler (exception 2) exactly where the access happens.
+//
+// Where the host can map single 4 KiB pages (R2_FASTMEM: Linux on x86-64), recompiled code does not
+// look anything up: each translated page is also mapped (MEM1's memfd, at the frame's offset) at
+// g_base + its guest address, read-only until the game has written to it (the C bit). The rest of
+// the region stays inaccessible: the first access faults, SIGSEGV's handler does what a TLB miss
+// does here - the walk, or the game's own pager - and the access runs again. tlbie and a new page
+// table unmap. In flight the game pages a few times a minute, in a load about a thousand times a
+// second.
 #include <unordered_map>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 #include "runtime.h"
 
@@ -13,6 +24,7 @@ namespace rt {
 
 u8* g_vmRead[kVmLen >> 12];
 u8* g_vmWrite[kVmLen >> 12];
+int g_vmFaults = 0;
 
 namespace {
 u32 s_sr[16];
@@ -111,9 +123,13 @@ void pageFault(Ctx& c) {
     if (s_aramLog < 0) s_aramLog = getenv("R2_VM_SLOTS") ? atoi(getenv("R2_VM_SLOTS")) : 0;
     if (s_aramLog) noteNewPage(c);
     const Ctx saved = c;
-    const u32 sp = c.r[1] - kFrameSize;
+    // (a fault in the pager itself, or below it, takes the next piece of its stack)
+    constexpr u32 kPiece = 0x2000;
+    if (u32(g_vmFaults + 1) * kPiece > kPagerStackSize) fatal("page fault at %08X inside %d others", c.dar, g_vmFaults);
+    const u32 sp = kPagerStack + kPagerStackSize - u32(g_vmFaults) * kPiece - 0x20 - kFrameSize;
+    g_vmFaults++;
     const u32 frame = sp + 8;
-    wr32(sp, c.r[1]);  // back chain
+    wr32(sp, 0);  // back chain (the pager's stack ends here)
     for (int i = 0; i < 32; i++) wr32(frame + 4 * i, c.r[i]);
     wr32(frame + 0x80, c.getcr());
     wr32(frame + 0x84, c.lr);
@@ -133,8 +149,37 @@ void pageFault(Ctx& c) {
     const u32 curFn = c.curFn;
     c = saved;
     c.curFn = curFn;
+    g_vmFaults--;
 }
+
+#if R2_FASTMEM
+// The mapped pages: 0 not mapped, 1 read-only, 2 writable
+u8 s_mapped[kVmLen >> 12];
+u32 s_mappedCount = 0;
+
+void mapPage(u32 idx, const u8* host, bool writable) {
+    void* at = g_base + kVmStart + (u64(idx) << 12);
+    if (mmap(at, 0x1000, PROT_READ | (writable ? PROT_WRITE : 0), MAP_SHARED | MAP_FIXED, mem1Fd(), off_t(host - (g_base + 0x80000000u))) ==
+        MAP_FAILED)
+        fatal("cannot map VM page %08X", kVmStart + (idx << 12));
+    if (!s_mapped[idx]) s_mappedCount++;
+    s_mapped[idx] = writable ? 2 : 1;
+}
+void unmapPages(u32 idx, u32 count) {
+    if (mmap(g_base + kVmStart + (u64(idx) << 12), u64(count) << 12, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) ==
+        MAP_FAILED)
+        fatal("cannot unmap VM page %08X", kVmStart + (idx << 12));
+}
+#endif
 }  // namespace
+
+#if R2_FASTMEM
+void vmFault(u32 a, bool write) {
+    const u32 idx = (a - kVmStart) >> 12;
+    const u8* host = vmMiss(a, write);
+    mapPage(idx, host, g_vmWrite[idx] != nullptr);
+}
+#endif
 
 // R2_VM_SLOTS: the pager's slots by state and, for slots holding a page, by 1 MiB of the VM
 // (0x7F0..0x7FF), with the 64 KiB regions that changed since the last report.
@@ -165,6 +210,13 @@ void vmAramReport() {
 void vmFlushAll() {
     memset(g_vmRead, 0, sizeof g_vmRead);
     memset(g_vmWrite, 0, sizeof g_vmWrite);
+#if R2_FASTMEM
+    if (s_mappedCount) {
+        unmapPages(0, kVmLen >> 12);
+        memset(s_mapped, 0, sizeof s_mapped);
+        s_mappedCount = 0;
+    }
+#endif
 }
 
 void vmSetSdr1(u32 v) {
@@ -185,6 +237,13 @@ void tlbie(Ctx&, u32 ea) {
         const u32 i = (ea - kVmStart) >> 12;
         g_vmRead[i] = nullptr;
         g_vmWrite[i] = nullptr;
+#if R2_FASTMEM
+        if (s_mapped[i]) {
+            unmapPages(i, 1);
+            s_mapped[i] = 0;
+            s_mappedCount--;
+        }
+#endif
     }
 }
 
@@ -216,6 +275,9 @@ u8* vmMiss(u32 a, bool write) {
             s_rwLo = u32(strtoul(s, &end, 16));
             s_rwHi = s_rwLo + (*end == ',' ? u32(strtoul(end + 1, nullptr, 16)) : 4);
             logf("rwatch", "watching reads of %08X-%08X", s_rwLo, s_rwHi);
+#if R2_FASTMEM
+            logf("rwatch", "this build maps the VM region directly: only the runtime's own reads are seen (configure with -DR2_FASTMEM=OFF)");
+#endif
         }
         return true;
     }();

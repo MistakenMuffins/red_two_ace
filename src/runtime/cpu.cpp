@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "runtime.h"
+#include "gen.h"
 #include "table.h"
 #include "hw/gx_fifo.h"
 #include <string>
@@ -140,7 +141,13 @@ void tableInit() {
         i = j;
     }
     for (const FuncEntry* e = g_region->orig; e->fn; e++) s_orig.push_back({e->addr, e->fn});
+    // the game's own code: calls through pointers look there first (gen.h callPtr)
+    for (Region& r : s_regions)
+        if (isVm(r.base) && r.end - r.base > g_callBytes) g_callTab = r.fns.data(), g_callBase = r.base, g_callBytes = r.end - r.base;
 }
+
+GuestFn* g_callTab = nullptr;
+u32 g_callBase = 0, g_callBytes = 0;
 
 GuestFn lookupFn(u32 addr) {
     for (auto& r : s_regions)
@@ -166,6 +173,25 @@ void dispatch(Ctx& c, u32 addr) {
     interpret(c, addr);
 }
 
+void strayJump(Ctx& c, u32 target, u32 pc) {
+    static int n = 0;
+    if (n++ < 16) logf("cpu", "jump table at %08X: %08X is not one of its targets; interpreted from there", pc, target);
+    dispatch(c, target);
+}
+
+// --- guest memory the recompiled code does not reach directly (gen.h) ---------------------------------
+u64 ldSlow(u32 a, int size) {
+    if (size == 8) return rd64(a);
+    if (size == 4) return rd32(a);
+    return size == 2 ? rd16(a) : rd8(a);
+}
+void stSlow(u32 a, u64 v, int size) {
+    if (size == 8) wr64(a, v);
+    else if (size == 4) wr32(a, u32(v));
+    else if (size == 2) wr16(a, u32(v));
+    else wr8(a, u32(v));
+}
+
 static u32 s_ring[64];
 static volatile u32 s_ringPos;
 static std::vector<u32> s_logFns;  // R2_LOGFN=addr,addr,...
@@ -177,6 +203,10 @@ static u32 s_watchValMinAddr = 0;
 bool g_watch = false;
 
 void debugInit() {
+#ifndef R2_STORE_WATCH
+    if (getenv("R2_WATCH") || getenv("R2_WATCH_VALUE") || getenv("R2_WATCH_PTR"))
+        logf("watch", "only the runtime's own writes are seen: this build's recompiled code does not report its stores (configure with -DR2_DEBUG_STORES=ON)");
+#endif
     if (const char* v = getenv("R2_LOGFN")) {  // addr[@lr],...: @lr logs only calls returning there
         for (const char* p = v; *p;) {
             s_logFns.push_back(u32(strtoul(p, const_cast<char**>(&p), 16)));
@@ -502,21 +532,22 @@ static inline s32 sext6(u32 v) { return (v & 0x20) ? s32(v | ~0x3Fu) : s32(v); }
 
 // GQR scale fields (6-bit signed exponents) -> 2^-e for loads, 2^e for stores. A table: ldexp
 // was a hot spot (psq_l runs for most float loads in the game's vector code).
-struct QuantScales {
-    float load[64], store[64];
-    QuantScales() {
-        for (u32 i = 0; i < 64; i++) {
-            load[i] = std::ldexp(1.0f, -sext6(i));
-            store[i] = std::ldexp(1.0f, sext6(i));
-        }
+QuantScales::QuantScales() {
+    for (u32 i = 0; i < 64; i++) {
+        load[i] = std::ldexp(1.0f, -sext6(i));
+        store[i] = std::ldexp(1.0f, sext6(i));
     }
-};
-static const QuantScales s_quant;
+}
+const QuantScales g_quant;
+
+void gqr0Changed(u32 v) {
+    fatal("GQR0 set to %08X: the recompiled code takes it for plain floats (gen.h setGqr0)", v);
+}
 
 void psqLoadQ(Ctx& c, u32 fd, u32 a, bool w, u32 gqr) {
     const u32 type = (gqr >> 16) & 7;
     double p0, p1 = 1.0;
-    const float scale = s_quant.load[(gqr >> 24) & 0x3F];
+    const float scale = g_quant.load[(gqr >> 24) & 0x3F];
     switch (type) {
     case 4:
         p0 = float(rd8(a)) * scale;
@@ -554,7 +585,7 @@ static T quantize(double v, float scale) {
 
 void psqStoreQ(Ctx& c, u32 fs, u32 a, bool w, u32 gqr) {
     const u32 type = gqr & 7;
-    const float scale = s_quant.store[(gqr >> 8) & 0x3F];
+    const float scale = g_quant.store[(gqr >> 8) & 0x3F];
     const double p0 = c.f[fs], p1 = c.ps1[fs];
     switch (type) {
     case 4:
