@@ -206,9 +206,12 @@ version is out and opens its page; install the new APK over the old one.
   secondary weapon at first). Mouse speed and Invert mouse Y are next to it. Menus, the pause screen
   and cutscenes keep the pointer.
 - **Flight sticks and other joysticks** SDL has no gamepad layout for (a SideWinder, for example)
-  get a generic one: the first two axes steer, the next two are the C-stick and the next two the
-  triggers, the buttons are A, B, X, Y, the bumpers, Back, Start and the stick clicks in that order,
-  the hat is the D-pad. Rebind any of it in F1 > Controls (bind R and L to a throttle lever).
+  get a generic one: the first two axes steer, the buttons are A, B, X, Y, the bumpers, Back, Start
+  and the stick clicks in that order, the hat is the D-pad, and on a stick with five or more axes
+  the twist (the fifth or sixth axis) is the throttle and brake. F1 > Controls (Remap: CONTROLLER)
+  binds every axis, button and hat direction to anything, by number: pick R TRIGGER and push the throttle
+  lever forward, L TRIGGER and pull it back, the C-STICK rows and push the hat. The hat moves through
+  the menu, so the stick can be tried on the page's meters.
 - F11 or Alt+Enter toggles fullscreen; `--fullscreen` starts that way.
 - **Graphics** (F1, DISPLAY): internal resolution up to 4K (5K and 8K for supersampling), 4x MSAA
   anti-aliasing (from the next start; WebGPU offers no other sample count) and anisotropic filtering
