@@ -3,6 +3,7 @@
 #include "runtime.h"
 #include "discord.h"
 #include "gyro.h"
+#include "pacing.h"
 #include "settings.h"
 #include "hw/gx_fifo.h"
 
@@ -37,7 +38,8 @@ static void frameDelta(Ctx& c) {
     const u64 tb = tbNow();
     const double dt = lastTb ? double(tb - lastTb) / double(kTbClock) : 1.0 / hz;
     lastTb = tb;
-    c.f[1] = c.ps1[1] = rsingle(std::clamp(dt, 0.00025, 1.0 / 29.97));
+    // (without the timer's jitter while the game holds its rate: pacing.cpp)
+    c.f[1] = c.ps1[1] = rsingle(std::clamp(pacing::frameStep(dt, hz), 0.00025, 1.0 / 29.97));
 }
 
 // The player's craft (0x7FDEFE14 in missions), or 0 when that pointer holds something else:
