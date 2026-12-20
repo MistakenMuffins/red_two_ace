@@ -1473,6 +1473,12 @@ void pageGameplay(settings::Settings& s) {
     if (toggleRow("Fast loading", s.fastDisc,
                   "Disc reads at SSD speed instead of the GameCube drive's 3 MB/s: a mission loads 10-15 s sooner."))
         s_changed = true;
+    heading("FLIGHT");
+    if (toggleRow("Pull back to the objective", s.objectivePull,
+                  "Some missions turn your craft back toward the objective once you are far from it, on the GameCube too "
+                  "(Raid on Bespin, the first part of Prisons of the Maw). Off: you fly where you steer. The edge of the "
+                  "map still turns you around."))
+        s_changed = true;
     heading("CINEMATICS");
     if (toggleRow("Skip intro logos", s.skipLogos, "Reach the title screen in seconds.")) s_changed = true;
     if (toggleRow("Skippable cutscenes", s.skipCutscenes,

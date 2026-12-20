@@ -219,6 +219,8 @@ static void cutsceneClockFrame();
 static void retryFrame(u32 craft, bool cinematic);
 static void medalFrame(Ctx& c, u32 craft, bool cinematic);
 static void refundFrame();
+static void objectivePullFrame(u32 craft);
+static void tileRecordsFrame();
 static void resultsTest(Ctx& c);
 static void unlocksFrame();
 static bool moviePaused();
@@ -429,6 +431,8 @@ void hle_GameFrameDelta(Ctx& c) {
     retryFrame(craft, cinematic);
     medalFrame(c, craft, cinematic);
     refundFrame();
+    objectivePullFrame(craft);
+    tileRecordsFrame();
     resultsTest(c);
     unlocksFrame();
     commentaryUpdate(c);
@@ -1631,6 +1635,63 @@ static void refundFrame() {
     logf("game", "refund bonus missions: %s", result.c_str());
     std::lock_guard lk(s_refundMutex);
     s_refundResult = result;
+}
+
+// --- Pull back to the objective (setting objectivePull; discussion #104) -------------------------
+// Two script actions (ScriptRun 0x7FC94678 -> 0x7FC96968) give the player's craft a home: an object
+// (craft +0x644) and a distance (+0x648; 0: the object's own size). Past it the craft's update
+// (0x7FC36D38) has 0x7FC41FA4 (vtable +0x1D8) turn the craft toward that object a little every
+// frame - in the missions that set one, Raid on Bespin with each new platform. The update does so
+// only while the craft's byte +0x6FF is set; the game sets it when the craft is made (0x7FC2FC6C)
+// and never clears it. The option off clears it, so the game's own code leaves the craft alone.
+static void tileRecordsFrame() {  // (the peaks, for the log)
+    for (u32 i = 0; i < 2; i++) {
+        if (!s_queueLimitGame[i] || !rd16(kQueueLimits)) continue;
+        if (static const bool own = envFlag("R2_TILE_LIMIT"); own) wr16(kQueueLimits + i * 2, u16(s_queueLimitGame[i]));
+        const u32 n = rd32(kQueueCounts + i * 4), limit = rd16(kQueueLimits + i * 2);
+        if (n > limit || n < s_queuePeak[i] + s_queueLimitGame[i] / 4) continue;
+        s_queuePeak[i] = n;
+        if (n > s_queueLimitGame[i] * 3 / 4)
+            logf("wide", "terrain: %u of %u tile %s to draw used (the game's own limit: %u)%s", n, limit, i ? "places" : "pieces",
+                 s_queueLimitGame[i], n >= limit ? ": FULL, tiles left out" : "");
+    }
+    if (!s_tileLimitGame) return;
+    // R2_TILE_LIMIT=1 (tests): the game's own limit again, from the same save state
+    if (static const bool own = envFlag("R2_TILE_LIMIT"); own) wr16(kTileLimit, u16(s_tileLimitGame));
+    const u32 n = rd32(GA(0x80095FA0u)), limit = rd16(kTileLimit);
+    if (n > 0x8000 || n < s_tilePeak + 128 || n > limit) return;
+    s_tilePeak = n;
+    if (n > s_tileLimitGame * 3 / 4)
+        logf("wide", "terrain: %u of %u fading tile records used (the game's own limit: %u)%s", n, limit, s_tileLimitGame,
+             n >= limit ? ": FULL, tiles left out" : "");
+}
+
+static void objectivePullFrame(u32 craft) {
+    if (!craft) return;
+    const u8 want = settings::get().objectivePull ? 1 : 0;
+    if (rd8(craft + 0x6FF) != want) wr8(craft + 0x6FF, want);
+    static u32 lastHome = 0, lastFar = 0;
+    const u32 home = rd32(craft + 0x644), far = rd32(craft + 0x648);
+    // R2_PULL_LOG=1 (tests): twice a second how far home is, how much of that ahead (negative: behind),
+    // and whether the pull steers (craft +0x378 bit 0x400; +0x704 the wait after the last input)
+    if (static const bool log = envFlag("R2_PULL_LOG"); log && home) {
+        static u64 last = 0;
+        if (const u64 tb = tbNow(); tb - last > kTbClock / 2) {
+            last = tb;
+            double d[3], len = 0, ahead = 0;
+            for (u32 i = 0; i < 3; i++) {
+                d[i] = s2d(rd32(home + 0xA8 + i * 4)) - s2d(rd32(craft + 0xA8 + i * 4));
+                len += d[i] * d[i], ahead += d[i] * s2d(rd32(craft + 0x9C + i * 4));
+            }
+            logf("pull", "home %08X %.0f units away (%.0f ahead), limit %.0f, steering %d, wait %.1f s", home, std::sqrt(len), ahead,
+                 s2d(far), (rd32(craft + 0x378) & 0x400) != 0, s2d(rd32(craft + 0x704)));
+        }
+    }
+    if (home == lastHome && far == lastFar) return;
+    lastHome = home, lastFar = far;
+    if (home)
+        logf("game", "the mission pulls the craft back to object %08X past %.0f units (0: its size)%s", home, s2d(far),
+             want ? "" : ": switched off (objective_pull=0)");
 }
 
 namespace mission {

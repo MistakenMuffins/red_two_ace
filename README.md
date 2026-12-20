@@ -231,6 +231,9 @@ version is out and opens its page; install the new APK over the old one.
   cutscenes** (Gameplay, off) leaves their time out of the results screen's time and the medal.
   **Let voice lines finish** (Gameplay, off): the game cuts a line off when the next cutscene starts;
   with it the line is spoken to its end.
+- **Pull back to the objective** (F1, GAMEPLAY, on): some missions turn your craft back toward the
+  objective once you are far from it, on the GameCube too (Raid on Bespin, the first part of Prisons
+  of the Maw). Off, you fly where you steer; the edge of the map still turns you around.
 - **Medal progress** (F1, GAMEPLAY, off by default): your time, kills, accuracy, friendlies and
   lives lost and targeting computer use so far, next to what the best medal still within reach asks
   for - gold first, silver once gold is out of reach, then bronze. On the pause screen only, or in

@@ -118,6 +118,7 @@ struct Settings {
     // own clock runs through them (hle_game.cpp hle_MissionResults; issue #64)
     bool missionTimeNoCutscenes = false;
     MedalProgress medalProgress = MedalProgress::Off;  // the mission's numbers against the medals'
+    bool objectivePull = true;  // missions turn the craft back toward the objective (hle_game.cpp objectivePullFrame)
     bool finishVoices = false;  // a scene starting does not cut off the line being spoken (hle_SceneStart)
     // Disc reads at 200 MB/s instead of the drive's 3 MB/s (Dolphin's "Speed up Disc Transfer
     // Rate"): the hangar + Battle of Hoth load read ~50 MiB, ~16 s of it waiting on the drive.
