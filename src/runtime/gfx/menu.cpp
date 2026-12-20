@@ -1453,7 +1453,8 @@ void pageGameplay(settings::Settings& s) {
     heading("CINEMATICS");
     if (toggleRow("Skip intro logos", s.skipLogos, "Reach the title screen in seconds.")) s_changed = true;
     if (toggleRow("Skippable cutscenes", s.skipCutscenes,
-                  "Hold B for 2 seconds during the opening crawl or a cutscene to skip it."))
+                  "Hold B for 2 seconds during the opening crawl or a cutscene to skip it. In the hangar, A after picking a "
+                  "craft goes straight to the mission, as on the GameCube."))
         s_changed = true;
     if (toggleRow("Mission time without cutscenes", s.missionTimeNoCutscenes,
                   "The game's own clock keeps running through cutscenes (on the GameCube too), so watching a mission's "
@@ -3899,10 +3900,12 @@ void menuDraw() {
     // for it); 4:3 restores the original
     applyDisplayAspect();  // match window: a resize may cross the 52:9 limit
     if (ownFrameAspect() <= 0.f) {  // (the game's cameras keep the setting's aspect through those)
-        u32 w = 0, h = 0;
-        AuroraGetRenderSize(&w, &h);
+        // (match window: the window's own shape. Aurora's render size still had the cinematic's for
+        // the first frame after one shown with bars, issue #111)
+        int w = 0, h = 0;
         if (s_appliedAspect > 0.f) setGameAspect(s_appliedAspect);
-        else if (w && h) setGameAspect(std::min(double(w) / double(h), double(settings::kMaxAspect)));
+        else if (SDL_Window* win = aurora_get_window(); win && SDL_GetWindowSizeInPixels(win, &w, &h) && w > 0 && h > 0)
+            setGameAspect(std::min(double(w) / double(h), double(settings::kMaxAspect)));
     }
     settings::Settings& s = settings::get();
     modsPoll();

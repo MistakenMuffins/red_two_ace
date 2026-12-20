@@ -154,13 +154,20 @@ CutsceneSkipOverlay cutsceneSkipOverlay() {
 // (0x7FD56FD8; scene id r3) returns A pressed if SceneSeen (0x7FD56E5C) says so, scenes 13 and 23
 // always, and in game mode 5 (the attract demo) as its exit. The scene player (0x7FD544B8,
 // 0x7FD5540C, 0x7FD554DC) then goes on to the next scene, not to play. With skippable cutscenes
-// on, that tap of A does nothing outside the attract demo (the hint shows instead): scenes skip
-// by holding B. The credits (13), the ending credits (14), the audio test (23) and front-end
+// on, that tap of A does nothing outside the attract demo and the hangar's launch (the hint shows
+// instead): scenes skip by holding B. The credits (13), the ending credits (14), the audio test (23) and front-end
 // screens 0x23 / 0x24 stand alone: holding B leaves them through the game's own exit.
 static bool standaloneScene() {
     const u32 scene = rd32(GA(0x7FDE822Cu));
     const u8 screen = u8(rd8(GA(0x800962EFu)));  // r13-19121: the front end's screen (0x15 boot, 0x04 title)
     return scene == 13 || scene == 14 || scene == 23 || screen == 0x23 || screen == 0x24;
+}
+
+// The hangar's launch (scenes 18-21, one per hangar): A goes straight on to the mission, as on the
+// GameCube, also with skippable cutscenes on (issue #110).
+static bool hangarScene() {
+    const u32 scene = rd32(GA(0x7FDE822Cu));
+    return scene >= 18 && scene <= 21;
 }
 
 static u64 s_sceneSkipTb = 0;  // the player last skipped a scene (hle_SceneStart)
@@ -175,7 +182,7 @@ void hle_SceneSkipAllowed(Ctx& c) {
     }
     ORIG(SceneSkipAllowed)(c);
     if (standaloneScene()) return;
-    if (settings::get().skipCutscenes && (c.r[3] & 0xFF) && rd8(GA(0x800962EFu)) != 5) {
+    if (settings::get().skipCutscenes && (c.r[3] & 0xFF) && rd8(GA(0x800962EFu)) != 5 && !hangarScene()) {
         static u32 lastScene = ~0u;
         if (const u32 scene = rd32(GA(0x7FDE822Cu)); scene != lastScene) {
             lastScene = scene;
@@ -491,6 +498,15 @@ static std::atomic<u32> s_oldAspectCount{0};
 constexpr u32 k43 = 0x3FAAAAAB;  // 4/3
 static u32 s_aspectWritten = k43;  // the value setGameAspect last put into the constants
 
+// the aspects cameras have of their own: 4:3, and what letterboxed cinematics and the hangar use
+// (2.105 = 4/3 * 480/304; some pass 2.1). Never an old display aspect: with one of them in the list,
+// every cinematic camera was taken for a stale flight camera and drawn at the display's aspect,
+// stretched (issue #111: cinematic bars with Match window, where the one frame after a cinematic
+// still had the cinematic's shape).
+static bool cameraOwnAspect(double aspect) {
+    return std::abs(aspect - 4.0 / 3.0) < 0.001 || std::abs(aspect - 4.0 / 3.0 * 480.0 / 304.0) < 0.007;
+}
+
 static bool oldGameAspect(double aspect) {
     const u32 n = std::min<u32>(s_oldAspectCount.load(std::memory_order_relaxed), 8);
     for (u32 i = 0; i < n; i++)
@@ -500,7 +516,7 @@ static bool oldGameAspect(double aspect) {
 
 void setGameAspect(double aspect) {
     const float previous = s_displayAspect.exchange(float(aspect), std::memory_order_relaxed);
-    if (previous != float(aspect) && std::abs(previous - 4.0 / 3.0) > 0.0005 && !oldGameAspect(previous)) {
+    if (previous != float(aspect) && !cameraOwnAspect(previous) && !oldGameAspect(previous)) {
         const u32 i = s_oldAspectCount.fetch_add(1, std::memory_order_relaxed);
         s_oldAspects[i % 8].store(previous, std::memory_order_relaxed);
     }
@@ -1388,13 +1404,18 @@ std::atomic<u32> s_setBits[2], s_clearBits[2];  // asked for by the menu, not ap
 // after Strike at the Core), 4 -> 3 with start point 0 (its own restart), anything else stays.
 // Retry is ABORT with mode 4: MissionStart runs again, takes the mission from +0x258 and the start
 // point from +0x25C (hle_MissionStart puts this attempt's back), clears +0x270 / +0x271 / +0x21A
-// and gives 3 lives. Found with R2_LOGFN on 0x7FD6BCF0 and R2_WATCH on the game object while
+// and gives 3 lives. The start point is the one the attempt began with, noted as MissionStart is
+// entered (kRetryNote, in memory the save states keep): within a mission of several parts (the Maw,
+// Ison Corridor) MissionStart raises +0x230 itself for each next part, and Retry with that one
+// restarted the part, with the stats at zero (issue #108). Found with R2_LOGFN on 0x7FD6BCF0 and R2_WATCH on the game object while
 // choosing REPLAY and ABORT (Strike at the Core), then reading MissionStart's generated code.
 namespace {
 std::atomic<bool> s_retryRequest{false};
 std::atomic<bool> s_retryOffered{false};  // a mission is being played (mission::retryAvailable)
 s64 s_retryStart = -1;  // the start point MissionStart gets back (hle_MissionStart), -1 none
 std::atomic<u16> s_retryButtons{0};  // START for the pause screen (port 1, with mouseMenuPadButtons)
+// the attempt being played: "RTRY", its mission, the start point it began with
+constexpr u32 kRetryNote = kPortScratch + 0x7F0, kRetryMagic = 0x52545259;
 }  // namespace
 
 void hle_MissionStart(Ctx& c) {
@@ -1403,7 +1424,19 @@ void hle_MissionStart(Ctx& c) {
         logf("game", "retry mission: mission %u starts again (start point %u)", rd32(GA(0x7FDE8258u)), u32(s_retryStart));
     }
     s_retryStart = -1;
+    wr32(kRetryNote, kRetryMagic);
+    wr32(kRetryNote + 4, rd32(GA(0x7FDE8258u)));
+    wr32(kRetryNote + 8, rd32(GA(0x7FDE825Cu)));
     ORIG(MissionStart)(c);
+}
+
+// The start point this attempt began with. A state saved by a version without the note: the first
+// one, but for missions 0 and 7 (their start points are the time of day, MissionStart never raises
+// them) and 10 (2 is a checkpoint of the game's own).
+static u32 attemptStart(u32 mission) {
+    if (rd32(kRetryNote) == kRetryMagic && rd32(kRetryNote + 4) == mission) return rd32(kRetryNote + 8);
+    const u32 now = rd32(GA(0x7FDE8230u));
+    return mission == 0 || mission == 7 || (mission == 10 && now == 2) ? now : 0;
 }
 
 static void retryFrame(u32 craft, bool cinematic) {
@@ -1448,13 +1481,14 @@ static void retryFrame(u32 craft, bool cinematic) {
         logf("game", "retry mission: not in a mission now, nothing done");
         return;
     }
-    const u32 mission = rd32(GA(0x7FDE822Cu)), start = rd32(GA(0x7FDE8230u));
+    const u32 mission = rd32(GA(0x7FDE822Cu)), start = attemptStart(mission);
     wr32(GA(0x7FDE8258u), mission);
     s_retryStart = start;
     wr32(GA(0x7FDE8254u), 4);  // mission mode's own restart (3 would show the results)
     wr8(GA(0x7FDE8270u), 1);   // aborted: no results, nothing recorded
     wr8(GA(0x7FDE821Au), 1);   // the mission ends
-    logf("game", "retry mission: mission %u (start point %u) ends as ABORT MISSION does", mission, start);
+    logf("game", "retry mission: mission %u (began at start point %u, now at %u) ends as ABORT MISSION does", mission, start,
+         rd32(GA(0x7FDE8230u)));
 }
 
 // --- Refund bonus missions (issue #66) ---------------------------------------------------------
@@ -2559,7 +2593,7 @@ void hleAfterLoad() {
     float f;
     memcpy(&f, &bits, 4);
     const float display = s_displayAspect.load(std::memory_order_relaxed);
-    if (bits != k43 && f > 0.5f && f < 8.f && std::abs(f - display) >= 0.0005f && !oldGameAspect(f)) {
+    if (!cameraOwnAspect(f) && f > 0.5f && f < 8.f && std::abs(f - display) >= 0.0005f && !oldGameAspect(f)) {
         const u32 i = s_oldAspectCount.fetch_add(1, std::memory_order_relaxed);
         s_oldAspects[i % 8].store(f, std::memory_order_relaxed);
     }

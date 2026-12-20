@@ -223,7 +223,7 @@ version is out and opens its page; install the new APK over the old one.
   and cutscene skips still run at full speed.
 - **Cutscenes** (F1, GAMEPLAY): with Skippable cutscenes on, hold B for 2 seconds in the opening
   crawl or a cutscene to skip it (a ring in the corner fills while you hold); holding B also skips
-  the intro at start. Skip intro logos reaches the title in about 10 seconds by itself. The game's
+  the intro at start. In the hangar, A after picking a craft goes straight on to the mission. Skip intro logos reaches the title in about 10 seconds by itself. The game's
   own mission clock keeps running through cutscenes (on the GameCube too); **Mission time without
   cutscenes** (Gameplay, off) leaves their time out of the results screen's time and the medal.
   **Let voice lines finish** (Gameplay, off): the game cuts a line off when the next cutscene starts;
@@ -265,7 +265,8 @@ version is out and opens its page; install the new APK over the old one.
   way, and Windows may ask once whether Red Two may use the network.
 - **Reset game**, **Back to launcher** and **Quit to desktop** are on the menu's first tab, GAME.
 - **Retry mission** (GAME tab, during a mission): starts the mission over, as the game's own REPLAY
-  MISSION does after a failure: 3 lives, nothing recorded for the attempt. From the game's pause
+  MISSION does after a failure: 3 lives, nothing recorded for the attempt, from the first part of a
+  mission with several. From the game's pause
   screen too (it resumes first).
 - **Save states**: Back + RB saves, Back + LB loads, Back + D-pad right / left picks the slot
   (8 slots; keyboard F5 / F8, F7 / F6). F1 > Controls has the slot, save / load buttons and the
