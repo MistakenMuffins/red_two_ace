@@ -703,7 +703,7 @@ u32 peekGuest32(u32 a) {
         p = g_vmRead[(a - kVmStart) >> 12];
         if (!p) return 0;
         p += a & 0xFFF;
-    } else if (isMem1(a)) {
+    } else if (isMem1(a) || (a >= kPortArena && a < kPortArena + kPortArenaSize)) {
         p = hp(a);
     } else {
         return 0;

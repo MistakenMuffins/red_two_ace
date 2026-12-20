@@ -731,6 +731,37 @@ constexpr u32 kTileListRet = 0x7FD8AA58u, kTileListBytes = 0xC000, kTileListScal
 static u32 s_tileListRecords = kTileListBytes / 12;
 static u32 s_heightRowsExtra = 0;  // rows hle_TerrainRows added for HeightTerrainSetup's block
 
+// The Death Star's solid tiles (issue #78: whole tiles, and at 21:9 and wider the whole side of the
+// surface, missing in Endurance on every aspect but 4:3). Tiles and the towers on them wait in a
+// queue to be drawn by material: 0x7FC142E8 / 0x7FC14504 take a place (matrix and vector, 64 bytes;
+// count 0x80095DC0) and one piece for each material (24 bytes; count 0x80095DBC), and leave the tile
+// out once either count reaches its limit (u16 0x80095D9A and 0x80095D98, from the mission's data). In
+// Endurance those are 760 and 2700; the game's own 4:3 cockpit needs up to 657 and 2644, any wider
+// view more. The terrain is walked from the craft's row one way, then the other: what was left
+// out was the second way's near tiles. 0x7FC14850 sets the limits and allocates pieces (return
+// address 0x7FC14894) and places (0x7FC148A4; the vectors start behind limit * 48 bytes, the limit read
+// again): both get kQueueScale times the room and the limits go up with them. 0x7FC14908 frees them.
+#define kQueueLimits GA(0x80095D98u)  // pieces, places
+#define kQueueCounts GA(0x80095DBCu)
+constexpr u32 kPiecesRet = 0x7FC14894u, kPlacesRet = 0x7FC148A4u;  // (USA addresses)
+constexpr u32 kQueueScale = 8;
+static u32 s_queueLimitGame[2] = {}, s_queuePeak[2] = {};
+
+// The Death Star's fading tiles (the same views at 32:9 and wider). A
+// tile whose material fades into the distance takes a record while it is drawn: 0x7FCBB73C
+// puts it in [0x80095FA4] (12 bytes: next, column, row, flags) and its place in one of three arrays
+// at 0x7FDF5D2C (12 bytes each, in turn), as long as the count 0x80095FA0 is below the terrain's
+// limit (s16 0x7FDF5A94) - past that the tile is left out. The limit fits the 4:3 view; a wider one
+// shows more tiles. TerrainSetup allocates records (return address 0x7FD893F8) and positions
+// (0x7FD89410) by the limit and reads it again for the second and third array after that: both
+// get kTileRecordsScale times the room and the limit goes up with them, back when the records are
+// freed. They take the slots of the heightmap terrain's tables: a mission has one terrain or the other.
+#define kTileLimit GA(0x7FDF5A94u)
+constexpr u32 kTileRecordsRet = 0x7FD893F8u, kTilePlacesRet = 0x7FD89410u;  // (USA addresses)
+constexpr u32 kTileRecordsScale = 4;
+static u32 s_tileLimitGame = 0;  // the limit the game set, while ours is in place
+static u32 s_tilePeak = 0;
+
 // The enlarged tables live outside the game's heap. Taken from it (MEM1, 22 MiB, mission data
 // filling most of it), the extra room moved every block allocated after them, and the heap ran
 // short where it never does on hardware: the user's Revenge on Yavin (bonus row) stopped ~5
@@ -752,7 +783,12 @@ static PortTable s_portTables[] = {
     {"terrain span array", 0x7FD893E8u, 0x00100, 0x03F00},   // TerrainSetup (the Death Star; 2272 bytes at 8x)
     {"heightmap terrain rows", 0x7FD8A3C8u, 0x04100, 0x3BF00},  // HeightTerrainSetup (~95 KB in Yavin, 183 KB in Hoth)
     {"heightmap visible-tile list", kTileListRet, 0x40100, kTileListBytes * kTileListScale},  // HeightTerrainLists
+    {"terrain tile records", kTileRecordsRet, 0x04100, 0x1DF00},   // TerrainSetup: 12 bytes a record ...
+    {"terrain tile places", kTilePlacesRet, 0x22100, 0x5A000},     // ... and 36
+    {"tile queue pieces", kPiecesRet, 0x7C200, 0x80000},           // 0x7FC14850 (518,400 bytes in Endurance)
+    {"tile queue places", kPlacesRet, 0xFC300, 0x60000},           // (389,120)
 };
+static_assert(0xFC300 + 0x60000 <= kPortScratch - kPortArena);
 static_assert(0x40100 + kTileListBytes * kTileListScale <= kPortScratch - kPortArena);  // (the scratch comes after)
 
 void hle_HeapAlloc(Ctx& c) {
@@ -765,6 +801,30 @@ void hle_HeapAlloc(Ctx& c) {
         original = c.r[3], enlarged = c.r[3] * kTileListScale;
         s_tileListRecords = enlarged / 12;
         logf("wide", "heightmap terrain: room for %u visible tiles instead of %u", s_tileListRecords, original / 12);
+    } else if ((lr == GA(kPiecesRet) || lr == GA(kPlacesRet)) && c.r[3]) [[unlikely]] {
+        const bool places = lr == GA(kPlacesRet);
+        const u32 each = places ? 64 : 24, limit = c.r[3] / each, at = kQueueLimits + (places ? 2 : 0);
+        const u32 scale = std::min({kQueueScale, 0xFFFFu / limit, (places ? 0x60000u : 0x80000u) / c.r[3]});
+        if (scale > 1 && limit == u32(rd16(at))) {
+            original = c.r[3], enlarged = c.r[3] * scale;
+            wr16(at, u16(limit * scale));
+            s_queueLimitGame[places] = limit, s_queuePeak[places] = 0;
+            logf("wide", "terrain: room for %u tile %s to draw instead of %u", limit * scale, places ? "places" : "pieces", limit);
+        }
+    } else if ((lr == GA(kTileRecordsRet) || lr == GA(kTilePlacesRet)) && c.r[3] && c.r[3] < 0x40000) [[unlikely]] {
+        // (as many times the room as fits the slots, whole; not with the heightmap terrain's tables there)
+        const bool places = lr == GA(kTilePlacesRet);
+        const u32 each = places ? 36 : 12, limit = c.r[3] / each;
+        u32 scale = std::min({kTileRecordsScale, 0x7FFFu / limit, 0x1DF00u / (limit * 12), 0x5A000u / (limit * 36)});
+        if (s_portTables[1].block || s_portTables[2].block || (places && !s_portTables[3].block)) scale = 1;
+        if (scale > 1 && limit == u32(rd16(kTileLimit))) {
+            original = c.r[3], enlarged = c.r[3] * scale;
+            if (places) {
+                s_tileLimitGame = limit, s_tilePeak = 0;
+                wr16(kTileLimit, u16(limit * scale));
+                logf("wide", "terrain: room for %u fading tiles instead of %u", limit * scale, limit);
+            }
+        }
     } else if (lr == GA(0x7FD8A3C8u) && s_heightRowsExtra && c.r[3] > s_heightRowsExtra * 6) [[unlikely]] {
         // rows * 6 + n * 86 bytes: the table (4 bytes a row), a 2-byte array by rows, records
         enlarged = c.r[3], original = c.r[3] - s_heightRowsExtra * 6;
@@ -917,6 +977,10 @@ void hle_HeapFree(Ctx& c) {
             return;
         }
         logf("wide", "%s freed (the game's block %08X)", t->name, t->block);
+        if (t->lrUsa == kTilePlacesRet && s_tileLimitGame) {
+            wr16(kTileLimit, u16(s_tileLimitGame));
+            s_tileLimitGame = 0;
+        }
         c.r[3] = t->block;
         t->block = 0, t->size = 0;
     }
@@ -1842,7 +1906,7 @@ void hleSaveState(state::Writer& w) {
     w.section("HLE ");
     w.vec(s_weapons);
     for (const auto& t : s_portTables) w.pod(t.block), w.pod(t.size);  // (their data: memory.cpp)
-    w.pod(s_tileListRecords), w.pod(s_heightRowsExtra);
+    w.pod(s_tileListRecords), w.pod(s_heightRowsExtra), w.pod(s_tileLimitGame), w.pod(s_queueLimitGame);
     // the heap extension's blocks (their data: memory.cpp, with MEM1)
     std::vector<ExtCell> cells;
     for (const auto* m : {&s_extFree, &s_extUsed}) {
@@ -1857,7 +1921,8 @@ void hleLoadState(state::Reader& r) {
     r.section("HLE ");
     r.vec(s_weapons);
     for (auto& t : s_portTables) r.pod(t.block), r.pod(t.size);
-    r.pod(s_tileListRecords), r.pod(s_heightRowsExtra);
+    r.pod(s_tileListRecords), r.pod(s_heightRowsExtra), r.pod(s_tileLimitGame), r.pod(s_queueLimitGame);
+    s_tilePeak = s_queuePeak[0] = s_queuePeak[1] = 0;
     std::vector<ExtCell> cells;
     for (auto* m : {&s_extFree, &s_extUsed}) {
         r.vec(cells);

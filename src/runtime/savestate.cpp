@@ -31,9 +31,10 @@ volatile bool g_pending = false;
 
 namespace {
 
-constexpr u32 kVersion = 5;  // 2: the port arena (memory.cpp); 3: RetroAchievements progress;
+constexpr u32 kVersion = 6;  // 2: the port arena (memory.cpp); 3: RetroAchievements progress;
                              // 4: MEM1's heap extension (memory.cpp, hle_game.cpp); 5: the level
-                             // the game loaded (main.cpp discLevel: the log, Discord)
+                             // the game loaded (main.cpp discLevel: the log, Discord); 6: a
+                             // larger port arena (the Death Star's tile queue)
 struct Header {
     char magic[4];   // "R2ST"
     u32 version;

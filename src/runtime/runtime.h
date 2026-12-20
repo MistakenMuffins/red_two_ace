@@ -35,7 +35,7 @@ constexpr u32 kLockedCache = 0xE0000000, kLockedCacheSize = 0x4000;
 // The port's own guest memory, past the end of MEM1 in the BAT window (no game code addresses
 // it): enlarged copies of tables the game sizes for its 4:3 view (hle_game.cpp, port tables).
 // Committed at start and saved in states.
-constexpr u32 kPortArena = 0x8F000000, kPortArenaSize = 0x80000;
+constexpr u32 kPortArena = 0x8F000000, kPortArenaSize = 0x180000;
 // its last 4 KiB: strings the game's text code points at for the port's own text in its menus,
 // and rectangles its functions fill (hle_game.cpp)
 constexpr u32 kPortScratch = kPortArena + kPortArenaSize - 0x1000;
