@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "hw/musyx_dsp.h"
+#include "pacing.h"
 #include "runtime.h"
 
 namespace rt {
@@ -335,15 +336,17 @@ void diagFramePresented(u32 draws, u64 presentTb) {
     w.longest = std::max(w.longest, interval);
     w.draws += draws;
     w.present += presentTb;
-    if (now - w.start < 30 * kTbClock) return;
+    // (R2_PERF_SECS=<s>: tests, a line that often)
+    static const u64 every = getenv("R2_PERF_SECS") ? std::max(u64(atoi(getenv("R2_PERF_SECS"))), u64(1)) : 30;
+    if (now - w.start < every * kTbClock) return;
     const double secs = double(now - w.start) / double(kTbClock);
     const double busy = 100.0 * (1.0 - double(g_idleTb - w.idleAtStart) / double(now - w.start));
     logf("perf", "%.0f s: %.1f fps at %.0f Hz, %llu frames over %.1f ms, longest %.0f ms, %llu draws/frame, game thread "
-                 "busy %.0f%% (presenting %.1f ms/frame), level %s, %s",
+                 "busy %.0f%% (presenting %.1f ms/frame)%s, level %s, %s",
          secs, double(w.frames) / secs, viRate(), (unsigned long long)w.slow, 1500.0 / viRate(),
          double(w.longest) * 1000.0 / double(kTbClock), (unsigned long long)(w.draws / std::max<u64>(w.frames, 1)),
          std::clamp(busy, 0.0, 100.0), double(w.present) * 1000.0 / double(kTbClock) / double(std::max<u64>(w.frames, 1)),
-         levelName().c_str(), audio::perfText().c_str());
+         pacing::perfText().c_str(), levelName().c_str(), audio::perfText().c_str());
     w = PerfWindow{};
     w.start = w.last = now;
     w.idleAtStart = g_idleTb;

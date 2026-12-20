@@ -19,6 +19,7 @@
 #include "../mods.h"
 #include "../achievements.h"
 #include "../runtime.h"
+#include "../pacing.h"
 #include "../save_sync.h"
 #include "../settings.h"
 #include "gx_fifo.h"
@@ -196,16 +197,10 @@ void onVi() {
     ra::frame();         // RetroAchievements: server replies, then this frame's checks (Dolphin: once per field too)
     viFrameHook();
     // The timer fires a little late every time (and the guest may be busy for a moment): counting
-    // the next period from the actual retrace ran 60 fps at ~59 and 144 at ~139. Schedule early by
-    // the average lateness instead, at most 1/8 of a period: retraces keep (nearly) their spacing.
-    // (Keeping a strict grid fired them back to back after a late one, which the game's frame
-    // pacing never sees on hardware: it hung switching screens.)
-    // Only timer jitter counts: a stall (the guest busy, a late safepoint) is not repeated.
-    static double lateEma = 0.0;
-    const u64 late = due && now > due ? now - due : 0;
-    if (late < kViPeriod / 4) lateEma = lateEma * 0.9 + double(late) * 0.1;
-    const u64 early = std::min(u64(lateEma), kViPeriod / 8);
-    s_viDueTb = s_viFrameStartTb + kViPeriod - early;
+    // the next period from the actual retrace ran 60 fps at ~59 and 144 at ~139. pacing.cpp keeps the
+    // exact rate, without retraces back to back after a late one (the game's frame pacing never sees
+    // those on hardware: it hung switching screens).
+    s_viDueTb = pacing::nextRetrace(s_viFrameStartTb, s_viHz);
     schedule(EV_VI, s_viDueTb);
 }
 

@@ -1,0 +1,53 @@
+diff --git a/include/aurora/gfx.h b/include/aurora/gfx.h
+index 7a33b66..32d6f97 100644
+--- a/include/aurora/gfx.h
++++ b/include/aurora/gfx.h
+@@ -34,6 +34,8 @@ const AuroraStats* aurora_get_stats();
+ float aurora_get_fps();
+ 
+ void aurora_enable_vsync(bool enabled);
++// Called on the render worker right before each present of the primary surface; NULL: none.
++void aurora_set_present_callback(void (*callback)(void));
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/lib/gfx/present_target.cpp b/lib/gfx/present_target.cpp
+index a2b3553..13cd92a 100644
+--- a/lib/gfx/present_target.cpp
++++ b/lib/gfx/present_target.cpp
+@@ -7,6 +7,7 @@
+ #include "../internal.hpp"
+ #include "../window.hpp"
+ 
++#include <aurora/gfx.h>
+ #include <aurora/webgpu.hpp>
+ #include <tracy/Tracy.hpp>
+ #include <algorithm>
+@@ -57,6 +58,7 @@ std::mutex g_targetsMutex;
+ std::unordered_map<PresentTargetId, std::shared_ptr<present::TargetState>> g_targets;
+ PresentTargetId g_nextId = 1;
+ std::atomic g_xfbTarget = InvalidPresentTarget;
++std::atomic<void (*)()> g_presentCallback = nullptr;
+ 
+ std::shared_ptr<present::TargetState> find_target(PresentTargetId id) {
+   std::lock_guard lock{g_targetsMutex};
+@@ -463,6 +465,11 @@ void submit(const Request& request) {
+   wgpu::ConvertibleStatus status = wgpu::Status::Error;
+   {
+     ZoneScopedN("Present");
++    if (request.primary) {
++      if (const auto callback = g_presentCallback.load(std::memory_order_acquire)) {
++        callback();
++      }
++    }
+     status = target.surface.Present();
+   }
+   if (status) {
+@@ -636,3 +643,7 @@ bool ensure_sdl_target() {
+ 
+ } // namespace present
+ } // namespace aurora::gfx
++
++void aurora_set_present_callback(void (*callback)(void)) {
++  aurora::gfx::g_presentCallback.store(callback, std::memory_order_release);
++}

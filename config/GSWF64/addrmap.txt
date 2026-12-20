@@ -5,6 +5,8 @@
 7FC0099C ???????? # function 7FC0099C not matched; MissionLoop
 7FC03BDC 7FC03CD0 # code 7FC03BC4+18 -> 7FC03CB8+18 (order-diff, aligned 0.90); hle_game.cpp
 7FC06CA8 7FC06E10 # code 7FC06CA8+0 -> 7FC06E10+0 (unique, same); CardCheckSlot
+7FC14894 7FC14A00 # code 7FC14850+44 -> 7FC149BC+44 (unique, same); hle_game.cpp
+7FC148A4 7FC14A10 # code 7FC14850+54 -> 7FC149BC+54 (unique, same); hle_game.cpp
 7FC14B8C 7FC14CF8 # code 7FC14B8C+0 -> 7FC14CF8+0 (unique, same); CameraProjection hle_game.cpp
 7FC14CEC 7FC14E58 # code 7FC14CEC+0 -> 7FC14E58+0 (unique, same); CameraSetup
 7FC23008 7FC23188 # code 7FC23008+0 -> 7FC23188+0 (unique, same); AreaTriggerUpdate
@@ -90,6 +92,8 @@
 7FD839A0 7FD84704 # code 7FD839A0+0 -> 7FD84704+0 (unique, same); MovieEndDraw
 7FD89210 7FD8A210 # code 7FD89210+0 -> 7FD8A210+0 (unique, same); TerrainSetup
 7FD893E8 7FD8A3E8 # code 7FD89210+1D8 -> 7FD8A210+1D8 (unique, same); hle_game.cpp
+7FD893F8 7FD8A3F8 # code 7FD89210+1E8 -> 7FD8A210+1E8 (unique, same); hle_game.cpp
+7FD89410 7FD8A410 # code 7FD89210+200 -> 7FD8A210+200 (unique, same); hle_game.cpp
 7FD89784 7FD8A784 # code 7FD89784+0 -> 7FD8A784+0 (unique, same); TerrainTeardown
 7FD8A240 7FD8B240 # code 7FD8A240+0 -> 7FD8B240+0 (unique, same); HeightTerrainSetup
 7FD8A308 7FD8B308 # code 7FD8A240+C8 -> 7FD8B240+C8 (unique, same); hle_game.cpp
@@ -118,6 +122,7 @@
 7FDECF10 7FDEEFC0 # data exact (396 of 396 votes); hle_game.cpp
 7FDEFE14 7FDF1EC4 # data exact (746 of 746 votes); hle_game.cpp
 7FDF04F0 7FDF25A0 # data exact (139 of 139 votes); hle_game.cpp
+7FDF5A94 7FDF7B44 # data exact (1 of 1 votes); hle_game.cpp
 7FDF5E60 7FDF7F10 # data exact (157 of 157 votes); hle_game.cpp
 7FE0C670 7FE0E724 # data exact (4 of 4 votes); hw.cpp
 7FE19510 7FE1B5C0 # data exact (30 of 30 votes); hle_game.cpp
@@ -172,6 +177,9 @@
 80095CE4 80092B7C # data exact (30 of 30 votes); vm.cpp
 80095D00 80092B98 # data exact (4 of 4 votes); vm.cpp
 80095D80 80092C18 # data exact (486 of 486 votes); hle_game.cpp
+80095D98 80092C30 # data exact (12 of 12 votes); hle_game.cpp
+80095DBC 80092C54 # data exact (10 of 10 votes); hle_game.cpp
+80095FA0 80092E40 # data exact (22 of 22 votes); hle_game.cpp
 80096200 800930A0 # data exact (818 of 818 votes); hle_game.cpp
 80096220 800930C0 # data exact (24 of 24 votes); hle_game.cpp
 80096282 80093122 # data exact (20 of 20 votes); hle_game.cpp

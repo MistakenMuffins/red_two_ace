@@ -35,7 +35,7 @@ constexpr u32 kLockedCache = 0xE0000000, kLockedCacheSize = 0x4000;
 // The port's own guest memory, past the end of MEM1 in the BAT window (no game code addresses
 // it): enlarged copies of tables the game sizes for its 4:3 view (hle_game.cpp, port tables).
 // Committed at start and saved in states.
-constexpr u32 kPortArena = 0x8F000000, kPortArenaSize = 0x80000;
+constexpr u32 kPortArena = 0x8F000000, kPortArenaSize = 0x180000;
 // its last 4 KiB: strings the game's text code points at for the port's own text in its menus,
 // and rectangles its functions fill (hle_game.cpp)
 constexpr u32 kPortScratch = kPortArena + kPortArenaSize - 0x1000;
@@ -332,6 +332,14 @@ bool port1GameCube();  // port 1's controller is a GameCube one (as of the last 
 // the face button of port 1's controller that is GameCube A / B / X / Y (0-3) in the game's menus
 // (settings menu_buttons: by the labels), an SDL_GamepadButton; -1 with the setting off
 int menuFace(int gcButton);
+// A joystick without a gamepad layout (input.cpp mapPlainJoysticks): isJoystick; whether its stick
+// moves Red Two's menu's selection (not with a hat, which does: the stick can then be tried on the Controls
+// page's meters); joystickInputLabel: "Button 11", "Axis 3 +", "Hat up" ("" for other controllers).
+bool isJoystick(unsigned sdlJoystickId);
+bool stickNavigates(unsigned sdlJoystickId);
+std::string joystickInputLabel(unsigned sdlJoystickId, int sdlButton, int sdlAxis, int direction);
+void joystickTestMove(int axis, int value, int button, unsigned char hat);  // (R2_JOYSTICK_TEST=<s>:hotas)
+void bindingsReset();  // the controllers' bindings went back to Aurora's defaults: Red Two's on top again
 bool port1EmulatedTriggers();  // port 1's controller's triggers are emulated (not a GameCube controller's)
 // the settings' deadzone (round, rescaled) and sensitivity of the control stick or the C-stick; -1..1
 void shapeStick(float& x, float& y, bool mainStick);

@@ -259,6 +259,7 @@ set(R2_RUNTIME_SOURCES
     src/runtime/memory.cpp
     src/runtime/cpu.cpp
     src/runtime/events.cpp
+    src/runtime/pacing.cpp
     src/runtime/threads.cpp
     src/runtime/sjlj.cpp
     src/runtime/vm.cpp

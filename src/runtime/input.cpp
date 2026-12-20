@@ -19,7 +19,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -165,11 +167,28 @@ std::mutex s_joyMutex;
 
 // Flight sticks and other joysticks SDL knows no gamepad layout for (issues #48 / #80: a
 // Microsoft SideWinder showed as "no controller"): Aurora only reads gamepads, so each such
-// joystick with at least two axes gets a generic layout - its axes as the left stick, the right
-// stick and the triggers in that order, its buttons as A, B, X, Y, the bumpers, Back, Start and the
-// stick clicks, its first hat as the D-pad. SDL then reports it as a gamepad; the Controls page
-// rebinds any of that (a throttle lever is usually the third or fourth axis: bind R / L to it).
-// Called on the input thread with s_joyMutex held, about once a second.
+// joystick with at least two axes gets a generic layout, and SDL then reports it as a gamepad. A
+// gamepad has four two-way axes, two one-way ones (the triggers) and 26 buttons, so that:
+//  - axes 1-2 are the left stick, 3-4 the right stick, and axis 6 (5 on a stick with five) the two
+//    triggers, one for each half: at rest in the middle neither is pulled (as one whole trigger a
+//    stick's twist held the throttle half open, issue #109);
+//  - the other axes' halves are buttons, as is every button: the first ten as A, B, X, Y, the bumpers,
+//    Back, Start and the stick clicks, the rest as the names games have no use for; the first hat
+//    is the D-pad.
+// The right stick's axes are levers or pedals more often than not, and one resting at its end held
+// the C-stick over: nothing is bound to them until the player does (plainDefaults). The Controls
+// page binds any axis half, button or hat direction to any control and calls them by number
+// (inputLabel). Called on the input thread with s_joyMutex held, about once a second.
+struct PlainStick {
+    SDL_JoystickID id = 0;
+    bool hat = false;
+    std::map<int, std::string> buttons;                    // SDL_GamepadButton -> "Button 11", "Axis 7 +", "Hat up"
+    std::map<int, std::pair<std::string, std::string>> axes;  // SDL_GamepadAxis -> its + and - half
+    std::set<int> halves;                                  // the buttons that are axis halves
+};
+std::mutex s_plainMutex;
+std::vector<PlainStick> s_plain;
+
 void mapPlainJoysticks() {
     static std::vector<SDL_JoystickID> s_seen;
     int n = 0;
@@ -189,16 +208,57 @@ void mapPlainJoysticks() {
         std::erase(name, ',');
         char guid[64];
         SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof guid);
-        static const char* kAxes[] = {"leftx", "lefty", "rightx", "righty", "lefttrigger", "righttrigger"};
-        static const char* kButtons[] = {"a", "b", "x", "y", "leftshoulder", "rightshoulder", "back", "start", "leftstick", "rightstick"};
+        static const char* kAxes[] = {"leftx", "lefty", "rightx", "righty"};
+        static const char* kButtons[] = {"a", "b", "x", "y", "leftshoulder", "rightshoulder", "back", "start", "leftstick",
+                                         "rightstick", "misc1", "paddle1", "paddle2", "paddle3", "paddle4", "touchpad",
+                                         "misc2", "misc3", "misc4", "misc5", "misc6", "guide"};
+        constexpr int kMaxButtons = int(std::size(kButtons));
+        PlainStick plain;
+        plain.id = id;
+        plain.hat = hats > 0;
         std::string map = std::string(guid) + "," + name;
-        for (int a = 0; a < axes && a < 6; a++) map += std::string(",") + kAxes[a] + ":a" + std::to_string(a);
-        for (int b = 0; b < buttons && b < 10; b++) map += std::string(",") + kButtons[b] + ":b" + std::to_string(b);
-        if (hats > 0) map += ",dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8";
+        const auto add = [&map](const std::string& to, const std::string& from) { map += "," + to + ":" + from; };
+        const auto axisName = [](int a, const char* half) { return "Axis " + std::to_string(a + 1) + half; };
+        for (int a = 0; a < axes && a < int(std::size(kAxes)); a++) {
+            add(kAxes[a], "a" + std::to_string(a));
+            plain.axes[SDL_GetGamepadAxisFromString(kAxes[a])] = {axisName(a, " +"), axisName(a, " -")};
+        }
+        const int split = axes >= 6 ? 5 : axes == 5 ? 4 : -1;  // the axis on the two triggers
+        if (split >= 0) {
+            add("righttrigger", "+a" + std::to_string(split));
+            add("lefttrigger", "-a" + std::to_string(split));
+            plain.axes[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] = {axisName(split, " +"), ""};
+            plain.axes[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] = {axisName(split, " -"), ""};
+        }
+        for (int b = 0; b < buttons && b < kMaxButtons; b++) {
+            add(kButtons[b], "b" + std::to_string(b));
+            plain.buttons[SDL_GetGamepadButtonFromString(kButtons[b])] = "Button " + std::to_string(b + 1);
+        }
+        int free = kMaxButtons - 1;  // the other axes' halves, from the list's end
+        for (int a = int(std::size(kAxes)); a < axes; a++) {
+            if (a == split || free - 1 < buttons) continue;
+            for (const char* half : {"+", "-"}) {
+                const int button = SDL_GetGamepadButtonFromString(kButtons[free]);
+                add(kButtons[free--], half + ("a" + std::to_string(a)));
+                plain.buttons[button] = axisName(a, (std::string(" ") + half).c_str());
+                plain.halves.insert(button);
+            }
+        }
+        if (hats > 0) {
+            map += ",dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8";
+            plain.buttons[SDL_GAMEPAD_BUTTON_DPAD_UP] = "Hat up";
+            plain.buttons[SDL_GAMEPAD_BUTTON_DPAD_RIGHT] = "Hat right";
+            plain.buttons[SDL_GAMEPAD_BUTTON_DPAD_DOWN] = "Hat down";
+            plain.buttons[SDL_GAMEPAD_BUTTON_DPAD_LEFT] = "Hat left";
+        }
+        {
+            std::lock_guard lk(s_plainMutex);
+            s_plain.push_back(std::move(plain));
+        }
         const int rc = SDL_AddGamepadMapping(map.c_str());
         logf("input", "joystick '%s' (%d axes, %d buttons, %d hats) has no gamepad layout: %s", name.c_str(), axes, buttons, hats,
-             rc >= 0 ? "given a generic one (axes 1-2 the control stick, 3-4 the C-stick, 5-6 the triggers; Controls rebinds them)"
-                     : SDL_GetError());
+             rc >= 0 ? "given a generic one (axes 1-2 the control stick; Controls binds every axis, button and hat)" : SDL_GetError());
+        logf("input", "joystick layout: %s", map.c_str());
     }
     SDL_free(ids);
 }
@@ -282,6 +342,17 @@ void applyRumble() {  // JoystickAccess held
 // next to an Elite 2. The takeover pins port 1 to that controller in Aurora; a pin left in
 // input.json (the menu saves the profiles) is undone at the next start, and a pin whose
 // controller went away goes back to automatic.
+bool plainStick(SDL_JoystickID id, std::set<int>* halves = nullptr, bool* hat = nullptr) {
+    std::lock_guard lk(s_plainMutex);
+    for (const PlainStick& p : s_plain)
+        if (p.id == id) {
+            if (halves) *halves = p.halves;
+            if (hat) *hat = p.hat;
+            return true;
+        }
+    return false;
+}
+
 void followActiveController() {  // JoystickAccess held
     const aurora::input::SourceId current = aurora::pad::port_controller(0);
     if (!current && aurora::pad::port_preference(0).state == aurora::pad::PortAssignment::Controller) aurora::pad::set_port_auto(0);
@@ -295,11 +366,19 @@ void followActiveController() {  // JoystickAccess held
         const aurora::input::SourceId src = g ? aurora::input::source_for_gamepad(ids[i]) : 0;
         if (!src) continue;
         bool active = false;
+        if (std::set<int> halves; plainStick(ids[i], &halves)) {
+            // (a joystick's levers and pedals rest anywhere, at an end too: only its stick and buttons count)
+            for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && !active; b++)
+                active = !halves.count(b) && SDL_GetGamepadButton(g, SDL_GamepadButton(b));
+            for (SDL_GamepadAxis a : {SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY})
+                active |= std::abs(int(SDL_GetGamepadAxis(g, a))) > 24000;
+        } else {
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && !active; b++) active = SDL_GetGamepadButton(g, SDL_GamepadButton(b));
         for (SDL_GamepadAxis a : {SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER})
             active |= SDL_GetGamepadAxis(g, a) > 16000;
         for (SDL_GamepadAxis a : {SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY})
             active |= std::abs(int(SDL_GetGamepadAxis(g, a))) > 24000;
+        }
         // a controller seen for the first time counts as in use: one connecting with a button held
         // (or a stick resting off-centre) takes nothing over until it is let go and used again
         bool was = true;
@@ -434,6 +513,17 @@ void placeClicks(aurora::pad::ProfileTarget target, bool bumpers, u32 port) {
     }
 }
 
+// A joystick with the generic layout and no bindings of the player's own: nothing on the C-stick
+// (see mapPlainJoysticks).
+void plainDefaults(aurora::pad::ProfileTarget target, aurora::input::SourceId src, u32 port) {
+    const aurora::pad::Profile* prof = aurora::pad::profile(target);
+    if (!prof || !prof->bindings.empty() || !plainStick(aurora::input::gamepad_for_source(src))) return;
+    const auto& c = aurora::pad::controls();
+    aurora::pad::set_binding(target, c.rightX, {});
+    aurora::pad::set_binding(target, c.rightY, {});
+    logf("input", "port %u: a joystick, its axes 3 and up left unbound but for the triggers (Controls binds them)", port + 1);
+}
+
 void setUpControllers() {  // JoystickAccess held
     auto& s_done = s_setUp;
     // the option changed: every controller is set up again
@@ -454,6 +544,7 @@ void setUpControllers() {  // JoystickAccess held
         s_bumperClicks[port] = emulated && bumpers;
         if (!src || std::find(s_done.begin(), s_done.end(), src) != s_done.end()) continue;
         s_done.push_back(src);
+        plainDefaults(target, src, port);
         aurora::pad::ProfileSettings s = prof ? prof->settings : aurora::pad::ProfileSettings{};
         if (s.useDeadzones) {
             s.useDeadzones = false;
@@ -665,12 +756,62 @@ void menuLayoutTest(const PADStatus& p1) {  // JoystickAccess held
     SDL_SetJoystickVirtualButton(joy, SDL_GAMEPAD_BUTTON_START, s.start);
 }
 
+// R2_JOYSTICK_TEST=<seconds>:hotas (with R2_MENU=1 R2_MENU_SECTION=4 R2_MENU_PAD=1 R2_MENU_BIND_TEST=joy):
+// issue #109's T.Flight HOTAS 4 - stick X / Y, throttle, two toe brakes, twist, rocker, rudder; 12
+// buttons, a hat - with the throttle and the pedals resting at an end and their sensors noisy; the menu's
+// bind test moves it (joystickTestMove).
+struct HotasTest {
+    SDL_Joystick* joy = nullptr;
+    int axis[8] = {0, 0, -32768, 32767, 32767, 0, 0, 0};
+    int button = -1;
+    u8 hat = SDL_HAT_CENTERED;
+} s_hotas;
+void hotasTest(const PADStatus& p1) {  // JoystickAccess held
+    static const char* const e = getenv("R2_JOYSTICK_TEST");
+    static const double start = e && strstr(e, ":hotas") ? atof(e) : -1.0;
+    if (start < 0) return;
+    static const auto t0 = std::chrono::steady_clock::now();
+    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < start) return;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        SDL_VirtualJoystickDesc desc;
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+        desc.naxes = 8;
+        desc.nbuttons = 12;
+        desc.nhats = 1;
+        desc.vendor_id = 0x044F;
+        desc.product_id = 0xFFF0;
+        desc.name = "Red Two test HOTAS";
+        const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+        s_hotas.joy = id ? SDL_OpenJoystick(id) : nullptr;
+        logf("input", "joystick test: virtual HOTAS %s", s_hotas.joy ? "attached" : SDL_GetError());
+    }
+    if (!s_hotas.joy) return;
+    static int noise = 0;
+    noise = (noise + 1) % 2;
+    for (int a = 0; a < 8; a++) {
+        const int v = s_hotas.axis[a], n = a >= 2 && a <= 4 ? noise * 300 : 0;
+        SDL_SetJoystickVirtualAxis(s_hotas.joy, a, Sint16(v > 0 ? v - n : v + n));
+    }
+    for (int b = 0; b < 12; b++) SDL_SetJoystickVirtualButton(s_hotas.joy, b, b == s_hotas.button);
+    SDL_SetJoystickVirtualHat(s_hotas.joy, 0, s_hotas.hat);
+    static PADStatus last{};
+    if (p1.stickX != last.stickX || p1.stickY != last.stickY || p1.substickX != last.substickX || p1.substickY != last.substickY ||
+        p1.triggerLeft != last.triggerLeft || p1.triggerRight != last.triggerRight || p1.button != last.button)
+        logf("input", "joystick test: port 1 stick %d,%d C %d,%d L %d R %d buttons %04X", p1.stickX, p1.stickY, p1.substickX, p1.substickY,
+             p1.triggerLeft, p1.triggerRight, p1.button);
+    last = p1;
+}
+
 // R2_JOYSTICK_TEST=<seconds> (automated runs, with R2_BG_PADS=1 and the real controllers hidden):
 // a virtual flight stick (4 axes, 8 buttons, a hat; no gamepad layout) appears, gets the generic
 // one (mapPlainJoysticks) and should take port 1; then each 1 s one step - the stick right, the
 // trigger (button 1), the hat up - and what port 1 got from the previous step is logged.
 void joystickTest(const PADStatus& p1) {  // JoystickAccess held
-    static const double start = getenv("R2_JOYSTICK_TEST") ? atof(getenv("R2_JOYSTICK_TEST")) : -1.0;
+    static const double start =
+        getenv("R2_JOYSTICK_TEST") && !strchr(getenv("R2_JOYSTICK_TEST"), ':') ? atof(getenv("R2_JOYSTICK_TEST")) : -1.0;
     if (start < 0) return;
     static const auto t0 = std::chrono::steady_clock::now();
     const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() - start;
@@ -1029,9 +1170,39 @@ void menuLayout(PADStatus* st) {  // JoystickAccess held
 }
 }  // namespace
 
+void joystickTestMove(int axis, int value, int button, unsigned char hat) {
+    if (axis >= 0 && axis < 8) s_hotas.axis[axis] = value;
+    s_hotas.button = button;
+    s_hotas.hat = hat;
+}
+
 int menuFace(int gcButton) {
     return settings::get().menuButtons && gcButton >= 0 && gcButton < 4 ? int(s_port1MenuFace[gcButton]) : -1;
 }
+
+bool isJoystick(unsigned id) { return plainStick(id); }
+bool stickNavigates(unsigned id) {
+    bool hat = false;
+    return !plainStick(id, nullptr, &hat) || !hat;
+}
+std::string joystickInputLabel(unsigned id, int button, int axis, int direction) {
+    std::lock_guard lk(s_plainMutex);
+    for (const PlainStick& p : s_plain) {
+        if (p.id != id) continue;
+        if (button >= 0) {
+            const auto it = p.buttons.find(button);
+            return it != p.buttons.end() ? it->second : std::string();
+        }
+        const auto it = p.axes.find(axis);
+        if (it == p.axes.end()) return {};
+        if (direction < 0) return it->second.second;
+        std::string s = it->second.first;
+        if (direction == 0 && s.size() > 2) s.resize(s.size() - 2);  // (the whole axis: without its sign)
+        return s;
+    }
+    return {};
+}
+void bindingsReset() { s_setUp.clear(); }
 
 void rescaleHalfPresses() {
     if (!s_ready || !s_pads) return;
@@ -1108,6 +1279,7 @@ void poll() {
         menuLayoutTest(st[0]);
         stickTest(st[0]);
         joystickTest(st[0]);
+        hotasTest(st[0]);
         gyro::apply(st[0], true);
     } else {
         memcpy(st, s_lastPads, sizeof st);

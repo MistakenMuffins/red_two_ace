@@ -1,0 +1,62 @@
+diff --git a/lib/input/capture.cpp b/lib/input/capture.cpp
+index 6b56e3d..ce9940c 100644
+--- a/lib/input/capture.cpp
++++ b/lib/input/capture.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include <cmath>
+ #include <cstdint>
++#include <map>
+ #include <optional>
+ #include <utility>
+ 
+@@ -11,6 +12,32 @@ namespace {
+ using input::InputEvent;
+ 
+ constexpr float kAxisPull = 0.5f;
++constexpr float kAxisNearCenter = 0.25f;
++
++// Where each axis was when the capture began, or last came near its center. A throttle lever or a
++// pedal rests at an end of its travel and its sensor's noise sends events from there: an axis is
++// taken once it has moved by kAxisPull from that point, not for being far from its center.
++std::map<std::pair<input::SourceId, int>, float> g_axisRest;
++
++void note_axis_rest() {
++  g_axisRest.clear();
++  for (const auto& source : input::sources()) {
++    if (source.kind != input::InputSource::Kind::Controller) {
++      continue;
++    }
++    for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
++      g_axisRest[{source.id, axis}] = input::raw_axis(source.id, static_cast<SDL_GamepadAxis>(axis));
++    }
++  }
++}
++
++bool axis_moved(input::SourceId source, SDL_GamepadAxis axis, float value) {
++  float& rest = g_axisRest[{source, axis}]; // (a controller connected since: 0)
++  if (std::abs(value) < kAxisNearCenter) {
++    rest = value;
++  }
++  return std::abs(value) >= kAxisPull && std::abs(value - rest) >= kAxisPull;
++}
+ 
+ std::optional<PhysicalInput> pressed(const InputEvent& event) {
+   const input::SourceId source = event.source.id;
+@@ -45,7 +72,7 @@ std::optional<PhysicalInput> pressed(const InputEvent& event) {
+       },
+       [&](const InputEvent::AxisChanged& axis) -> std::optional<PhysicalInput> {
+         using Direction = PhysicalInput::GamepadAxis::Direction;
+-        if (std::abs(axis.value) < kAxisPull) {
++        if (!axis_moved(source, axis.axis, axis.value)) {
+           return std::nullopt;
+         }
+         return PhysicalInput{
+@@ -90,6 +117,7 @@ void capture_next(CaptureCallback callback) {
+     return;
+   }
+   g_capture.callback = std::move(callback);
++  note_axis_rest();
+   if (g_capture.layer == input::kInvalidLayerId) {
+     g_capture.layer = input::register_layer({
+         .label = "aurora.capture",

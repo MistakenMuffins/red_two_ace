@@ -300,8 +300,9 @@ void readPads(bool held[NavCount]) {
         s_gcConnected |= gc;
         // gc_menu_b_back: a GameCube controller's own B (left) goes back and X (right) clears
         const bool gcLabels = gc && settings::get().gcMenuBBack;
-        const int lx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX);
-        const int ly = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
+        const bool stick = input::stickNavigates(ids[i]);  // (a joystick with a hat: the hat does)
+        const int lx = stick ? SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX) : 0;
+        const int ly = stick ? SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY) : 0;
         constexpr int kDead = 16000;
         const bool vertical = std::abs(ly) >= std::abs(lx);  // only the stick's main direction
         bool mine[NavCount] = {};
@@ -439,6 +440,22 @@ SDL_Gamepad* targetGamepad() {
 }
 
 
+// what an input is called: a joystick's by number, the others' by Aurora's names
+std::string inputLabel(const aurora::binding::PhysicalInput& in, SDL_Gamepad* pad) {
+    using P = aurora::binding::PhysicalInput;
+    const unsigned id = pad ? SDL_GetGamepadID(pad) : 0;
+    if (id && input::isJoystick(id)) {
+        std::string s;
+        if (const auto* b = in.control.get_if<P::GamepadButton>()) s = input::joystickInputLabel(id, b->button, -1, 0);
+        else if (const auto* ax = in.control.get_if<P::GamepadAxis>())
+            s = input::joystickInputLabel(id, -1, ax->axis, ax->direction == P::GamepadAxis::Direction::Negative   ? -1
+                                                            : ax->direction == P::GamepadAxis::Direction::Positive ? 1
+                                                                                                                   : 0);
+        if (!s.empty()) return s;
+    }
+    return aurora::binding::input_label(in, pad);
+}
+
 // which output sign a binding produces for an axis control (0: both)
 int bindingSign(const aurora::binding::Binding& b) {
     using Dir = aurora::binding::PhysicalInput::GamepadAxis::Direction;
@@ -458,7 +475,7 @@ std::string bindingText(const ControlRow& row) {
         }
         if (row.half && !input::isHalfPress(b.scale)) continue;
         if (!out.empty()) out += " / ";
-        out += aurora::binding::input_label(b.input, pad);
+        out += inputLabel(b.input, pad);
     }
     return out.empty() ? std::string("-") : out;
 }
@@ -474,13 +491,16 @@ void bindRow(const ControlRow& row, const aurora::binding::PhysicalInput& in) {
         std::erase_if(list, [&](const Binding& b) { return !input::isHalfPress(b.scale) || same_input(b.input, in); });
         return list;
     };
-    if (row.half) {
-        // the input leaves every other control (as rebind does), and the trigger's full presses stay
+    // the input leaves every other control (as rebind does)
+    auto leaveOthers = [&] {
         for (const auto other : aurora::pad::find_conflicts(target, row.control, in)) {
             auto list = aurora::pad::bindings_for_control(target, other);
             std::erase_if(list, [&](const Binding& b) { return same_input(b.input, in); });
             aurora::pad::set_binding(target, other, std::move(list));
         }
+    };
+    if (row.half) {
+        leaveOthers();  // (the trigger's full presses stay)
         auto list = aurora::pad::bindings_for_control(target, row.control);
         std::erase_if(list, [&](const Binding& b) { return input::isHalfPress(b.scale) || same_input(b.input, in); });
         list.push_back(Binding{.input = in, .target = row.control, .scale = input::halfPressScale()});
@@ -491,7 +511,7 @@ void bindRow(const ControlRow& row, const aurora::binding::PhysicalInput& in) {
         // (issue #6; input.cpp setUpControllers mends older rebinds)
         Binding b{.input = in};
         const auto* ax = in.control.get_if<PhysicalInput::GamepadAxis>();
-        if (row.second && ax && (ax->axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || ax->axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
+        if (row.second && ax) {  // (a trigger, or a throttle lever's or stick's half)
             const aurora::pad::Profile* prof = aurora::pad::profile(target);
             const aurora::pad::ProfileSettings s = prof ? prof->settings : aurora::pad::ProfileSettings{};
             b.threshold = row.control == aurora::pad::controls().l ? s.leftTriggerThreshold : s.rightTriggerThreshold;
@@ -507,6 +527,9 @@ void bindRow(const ControlRow& row, const aurora::binding::PhysicalInput& in) {
             }
         }
     } else {
+        // (a hat direction moved to the C-stick no longer presses the D-pad too; a stick's or lever's
+        // half may drive more than one control)
+        if (!in.control.get_if<PhysicalInput::GamepadAxis>()) leaveOthers();
         // keep the other direction's bindings (splitting a full axis into its other half)
         std::vector<Binding> list;
         for (auto b : aurora::pad::bindings_for_control(target, row.control)) {
@@ -1450,10 +1473,17 @@ void pageGameplay(settings::Settings& s) {
     if (toggleRow("Fast loading", s.fastDisc,
                   "Disc reads at SSD speed instead of the GameCube drive's 3 MB/s: a mission loads 10-15 s sooner."))
         s_changed = true;
+    heading("FLIGHT");
+    if (toggleRow("Pull back to the objective", s.objectivePull,
+                  "Some missions turn your craft back toward the objective once you are far from it, on the GameCube too "
+                  "(Raid on Bespin, the first part of Prisons of the Maw). Off: you fly where you steer. The edge of the "
+                  "map still turns you around."))
+        s_changed = true;
     heading("CINEMATICS");
     if (toggleRow("Skip intro logos", s.skipLogos, "Reach the title screen in seconds.")) s_changed = true;
     if (toggleRow("Skippable cutscenes", s.skipCutscenes,
-                  "Hold B for 2 seconds during the opening crawl or a cutscene to skip it."))
+                  "Hold B for 2 seconds during the opening crawl or a cutscene to skip it. In the hangar, A after picking a "
+                  "craft goes straight to the mission, as on the GameCube."))
         s_changed = true;
     if (toggleRow("Mission time without cutscenes", s.missionTimeNoCutscenes,
                   "The game's own clock keeps running through cutscenes (on the GameCube too), so watching a mission's "
@@ -2816,6 +2846,7 @@ void pageControls() {
     if (buttonRow("Reset to defaults", "RESET", "Puts back the original bindings and hotkeys of the device shown.") &&
         !noPad) {
         aurora::pad::reset_to_defaults(profileTarget());
+        input::bindingsReset();
         aurora::pad::save_profiles();
         hotkeys::resetDefaults(s_padDevice);
     }
@@ -2858,8 +2889,10 @@ void pageControls() {
         const std::string text = capturing ? std::string("PRESS A KEY OR BUTTON...") : bindingText(row);
         const bool idle = s_captureRow < 0 && s_pendingCapture < 0 && s_pendingHotkey < 0 && !hotkeys::capturing();
         const std::string help = std::string("Press ") + padName("A", "Cross", "B") +
-                                 " / Enter (or click), then the new key or button. " + padName("X", "Square", "Y") +
-                                 " / Delete or a right-click clears it. " + padBackName(false) + " / Esc cancels.";
+                                 " / Enter (or click), then the new key or button, or move a stick, lever or hat the way "
+                                 "it should go (a throttle lever: forward on R TRIGGER, back on L TRIGGER). " +
+                                 padName("X", "Square", "Y") + " / Delete or a right-click clears it. " + padBackName(false) +
+                                 " / Esc cancels.";
         const bool pressed = buttonRow(row.name, text.c_str(), help.c_str(), capturing ? kGold : kText);
         const bool sel = s_rowSel[s_section] == s_row - 1;
         if (pressed && idle) s_pendingCapture = i;  // listens once the click / A / Enter is released
@@ -3182,8 +3215,67 @@ void textSelfTest() {
     }
 }
 
+// R2_MENU_BIND_TEST=joy (with R2_JOYSTICK_TEST=<s>:hotas): issue #109's HOTAS, its throttle and pedals
+// at an end of their travel and noisy, bound through the page's own captures
+void bindTestJoystick() {
+    static int k = 0;
+    SDL_Gamepad* pad = targetGamepad();
+    if (!k) s_padDevice = true;
+    if (!pad || !input::isJoystick(SDL_GetGamepadID(pad))) return;
+    const auto rows = controlRows();
+    auto row = [&](const char* name) {
+        for (size_t i = 0; i < rows.size(); i++)
+            if (!strcmp(rows[i].name, name)) return int(i);
+        return 0;
+    };
+    auto show = [&](const char* when) {
+        std::string s;
+        for (const char* n : {"A", "L TRIGGER", "R TRIGGER", "STICK LEFT", "STICK UP", "D-PAD UP", "C-STICK UP", "C-STICK LEFT"})
+            s += std::string(s.empty() ? "" : ", ") + n + " = " + bindingText(rows[size_t(row(n))]);
+        logf("menu", "joystick bind test %s: %s", when, s.c_str());
+    };
+    auto move = [](int axis, int value) { input::joystickTestMove(axis, value, -1, SDL_HAT_CENTERED); };
+    switch (++k) {
+    case 60: show("before"); startCapture(row("R TRIGGER")); break;
+    case 120: logf("menu", "joystick bind test: after 1 s of the levers' noise: %s", s_captureRow >= 0 ? "still listening" : "TOOK IT"); break;
+    case 121: move(2, -8000); break;
+    case 124: move(2, 12000); break;
+    case 127: move(2, 32767); break;
+    case 150: show("throttle forward"); startCapture(row("L TRIGGER")); break;
+    case 160: move(2, 0); break;
+    case 165: move(2, -32768); break;
+    case 190: show("throttle back"); startCapture(row("C-STICK UP")); break;
+    case 200: input::joystickTestMove(-1, 0, -1, SDL_HAT_UP); break;
+    case 210: move(-1, 0); break;
+    case 220: show("hat up"); startCapture(row("A")); break;
+    case 230: input::joystickTestMove(-1, 0, 11, SDL_HAT_CENTERED); break;
+    case 240: move(-1, 0); break;
+    case 250: show("button 12"); startCapture(row("C-STICK LEFT")); break;
+    case 260: move(6, -32768); break;
+    case 270: move(6, 0); break;
+    case 280: show("rocker back"); move(2, 0); break;
+    case 285: move(2, 32767); break;
+    case 295: move(2, 0); break;
+    case 305: move(2, -32768); break;
+    case 315: move(2, 0); break;
+    case 320: move(5, 32767); break;
+    case 340: move(5, 0); break;
+    case 360:
+        aurora::pad::reset_to_defaults(profileTarget());
+        input::bindingsReset();
+        break;
+    case 380: show("after reset"); move(5, 16384); break;
+    case 400: move(5, 0); break;
+    default: break;
+    }
+}
+
 void bindSelfTest() {
     textSelfTest();
+    if (static const char* e = getenv("R2_MENU_BIND_TEST"); e && !strcmp(e, "joy") && getenv("R2_INPUT")) {
+        bindTestJoystick();
+        return;
+    }
     static const bool on = envFlag("R2_MENU_BIND_TEST") && getenv("R2_INPUT");
     if (!on) return;
     static int k = 0;
@@ -3223,6 +3315,7 @@ void bindSelfTest() {
     case 210: show("after L TRIGGER HALF cleared"); break;
     case 220:
         aurora::pad::reset_to_defaults(profileTarget());
+        input::bindingsReset();
         aurora::pad::save_profiles();
         show("after reset");
         break;
@@ -3899,10 +3992,12 @@ void menuDraw() {
     // for it); 4:3 restores the original
     applyDisplayAspect();  // match window: a resize may cross the 52:9 limit
     if (ownFrameAspect() <= 0.f) {  // (the game's cameras keep the setting's aspect through those)
-        u32 w = 0, h = 0;
-        AuroraGetRenderSize(&w, &h);
+        // (match window: the window's own shape. Aurora's render size still had the cinematic's for
+        // the first frame after one shown with bars, issue #111)
+        int w = 0, h = 0;
         if (s_appliedAspect > 0.f) setGameAspect(s_appliedAspect);
-        else if (w && h) setGameAspect(std::min(double(w) / double(h), double(settings::kMaxAspect)));
+        else if (SDL_Window* win = aurora_get_window(); win && SDL_GetWindowSizeInPixels(win, &w, &h) && w > 0 && h > 0)
+            setGameAspect(std::min(double(w) / double(h), double(settings::kMaxAspect)));
     }
     settings::Settings& s = settings::get();
     modsPoll();

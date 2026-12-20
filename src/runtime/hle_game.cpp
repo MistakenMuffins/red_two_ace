@@ -3,6 +3,7 @@
 #include "runtime.h"
 #include "discord.h"
 #include "gyro.h"
+#include "pacing.h"
 #include "settings.h"
 #include "hw/gx_fifo.h"
 
@@ -37,7 +38,8 @@ static void frameDelta(Ctx& c) {
     const u64 tb = tbNow();
     const double dt = lastTb ? double(tb - lastTb) / double(kTbClock) : 1.0 / hz;
     lastTb = tb;
-    c.f[1] = c.ps1[1] = rsingle(std::clamp(dt, 0.00025, 1.0 / 29.97));
+    // (without the timer's jitter while the game holds its rate: pacing.cpp)
+    c.f[1] = c.ps1[1] = rsingle(std::clamp(pacing::frameStep(dt, hz), 0.00025, 1.0 / 29.97));
 }
 
 // The player's craft (0x7FDEFE14 in missions), or 0 when that pointer holds something else:
@@ -154,13 +156,20 @@ CutsceneSkipOverlay cutsceneSkipOverlay() {
 // (0x7FD56FD8; scene id r3) returns A pressed if SceneSeen (0x7FD56E5C) says so, scenes 13 and 23
 // always, and in game mode 5 (the attract demo) as its exit. The scene player (0x7FD544B8,
 // 0x7FD5540C, 0x7FD554DC) then goes on to the next scene, not to play. With skippable cutscenes
-// on, that tap of A does nothing outside the attract demo (the hint shows instead): scenes skip
-// by holding B. The credits (13), the ending credits (14), the audio test (23) and front-end
+// on, that tap of A does nothing outside the attract demo and the hangar's launch (the hint shows
+// instead): scenes skip by holding B. The credits (13), the ending credits (14), the audio test (23) and front-end
 // screens 0x23 / 0x24 stand alone: holding B leaves them through the game's own exit.
 static bool standaloneScene() {
     const u32 scene = rd32(GA(0x7FDE822Cu));
     const u8 screen = u8(rd8(GA(0x800962EFu)));  // r13-19121: the front end's screen (0x15 boot, 0x04 title)
     return scene == 13 || scene == 14 || scene == 23 || screen == 0x23 || screen == 0x24;
+}
+
+// The hangar's launch (scenes 18-21, one per hangar): A goes straight on to the mission, as on the
+// GameCube, also with skippable cutscenes on (issue #110).
+static bool hangarScene() {
+    const u32 scene = rd32(GA(0x7FDE822Cu));
+    return scene >= 18 && scene <= 21;
 }
 
 static u64 s_sceneSkipTb = 0;  // the player last skipped a scene (hle_SceneStart)
@@ -175,7 +184,7 @@ void hle_SceneSkipAllowed(Ctx& c) {
     }
     ORIG(SceneSkipAllowed)(c);
     if (standaloneScene()) return;
-    if (settings::get().skipCutscenes && (c.r[3] & 0xFF) && rd8(GA(0x800962EFu)) != 5) {
+    if (settings::get().skipCutscenes && (c.r[3] & 0xFF) && rd8(GA(0x800962EFu)) != 5 && !hangarScene()) {
         static u32 lastScene = ~0u;
         if (const u32 scene = rd32(GA(0x7FDE822Cu)); scene != lastScene) {
             lastScene = scene;
@@ -212,6 +221,8 @@ static void cutsceneClockFrame();
 static void retryFrame(u32 craft, bool cinematic);
 static void medalFrame(Ctx& c, u32 craft, bool cinematic);
 static void refundFrame();
+static void objectivePullFrame(u32 craft);
+static void tileRecordsFrame();
 static void resultsTest(Ctx& c);
 static void unlocksFrame();
 static bool moviePaused();
@@ -422,6 +433,8 @@ void hle_GameFrameDelta(Ctx& c) {
     retryFrame(craft, cinematic);
     medalFrame(c, craft, cinematic);
     refundFrame();
+    objectivePullFrame(craft);
+    tileRecordsFrame();
     resultsTest(c);
     unlocksFrame();
     commentaryUpdate(c);
@@ -491,6 +504,15 @@ static std::atomic<u32> s_oldAspectCount{0};
 constexpr u32 k43 = 0x3FAAAAAB;  // 4/3
 static u32 s_aspectWritten = k43;  // the value setGameAspect last put into the constants
 
+// the aspects cameras have of their own: 4:3, and what letterboxed cinematics and the hangar use
+// (2.105 = 4/3 * 480/304; some pass 2.1). Never an old display aspect: with one of them in the list,
+// every cinematic camera was taken for a stale flight camera and drawn at the display's aspect,
+// stretched (issue #111: cinematic bars with Match window, where the one frame after a cinematic
+// still had the cinematic's shape).
+static bool cameraOwnAspect(double aspect) {
+    return std::abs(aspect - 4.0 / 3.0) < 0.001 || std::abs(aspect - 4.0 / 3.0 * 480.0 / 304.0) < 0.007;
+}
+
 static bool oldGameAspect(double aspect) {
     const u32 n = std::min<u32>(s_oldAspectCount.load(std::memory_order_relaxed), 8);
     for (u32 i = 0; i < n; i++)
@@ -500,7 +522,7 @@ static bool oldGameAspect(double aspect) {
 
 void setGameAspect(double aspect) {
     const float previous = s_displayAspect.exchange(float(aspect), std::memory_order_relaxed);
-    if (previous != float(aspect) && std::abs(previous - 4.0 / 3.0) > 0.0005 && !oldGameAspect(previous)) {
+    if (previous != float(aspect) && !cameraOwnAspect(previous) && !oldGameAspect(previous)) {
         const u32 i = s_oldAspectCount.fetch_add(1, std::memory_order_relaxed);
         s_oldAspects[i % 8].store(previous, std::memory_order_relaxed);
     }
@@ -715,6 +737,37 @@ constexpr u32 kTileListRet = 0x7FD8AA58u, kTileListBytes = 0xC000, kTileListScal
 static u32 s_tileListRecords = kTileListBytes / 12;
 static u32 s_heightRowsExtra = 0;  // rows hle_TerrainRows added for HeightTerrainSetup's block
 
+// The Death Star's solid tiles (issue #78: whole tiles, and at 21:9 and wider the whole side of the
+// surface, missing in Endurance on every aspect but 4:3). Tiles and the towers on them wait in a
+// queue to be drawn by material: 0x7FC142E8 / 0x7FC14504 take a place (matrix and vector, 64 bytes;
+// count 0x80095DC0) and one piece for each material (24 bytes; count 0x80095DBC), and leave the tile
+// out once either count reaches its limit (u16 0x80095D9A and 0x80095D98, from the mission's data). In
+// Endurance those are 760 and 2700; the game's own 4:3 cockpit needs up to 657 and 2644, any wider
+// view more. The terrain is walked from the craft's row one way, then the other: what was left
+// out was the second way's near tiles. 0x7FC14850 sets the limits and allocates pieces (return
+// address 0x7FC14894) and places (0x7FC148A4; the vectors start behind limit * 48 bytes, the limit read
+// again): both get kQueueScale times the room and the limits go up with them. 0x7FC14908 frees them.
+#define kQueueLimits GA(0x80095D98u)  // pieces, places
+#define kQueueCounts GA(0x80095DBCu)
+constexpr u32 kPiecesRet = 0x7FC14894u, kPlacesRet = 0x7FC148A4u;  // (USA addresses)
+constexpr u32 kQueueScale = 8;
+static u32 s_queueLimitGame[2] = {}, s_queuePeak[2] = {};
+
+// The Death Star's fading tiles (the same views at 32:9 and wider). A
+// tile whose material fades into the distance takes a record while it is drawn: 0x7FCBB73C
+// puts it in [0x80095FA4] (12 bytes: next, column, row, flags) and its place in one of three arrays
+// at 0x7FDF5D2C (12 bytes each, in turn), as long as the count 0x80095FA0 is below the terrain's
+// limit (s16 0x7FDF5A94) - past that the tile is left out. The limit fits the 4:3 view; a wider one
+// shows more tiles. TerrainSetup allocates records (return address 0x7FD893F8) and positions
+// (0x7FD89410) by the limit and reads it again for the second and third array after that: both
+// get kTileRecordsScale times the room and the limit goes up with them, back when the records are
+// freed. They take the slots of the heightmap terrain's tables: a mission has one terrain or the other.
+#define kTileLimit GA(0x7FDF5A94u)
+constexpr u32 kTileRecordsRet = 0x7FD893F8u, kTilePlacesRet = 0x7FD89410u;  // (USA addresses)
+constexpr u32 kTileRecordsScale = 4;
+static u32 s_tileLimitGame = 0;  // the limit the game set, while ours is in place
+static u32 s_tilePeak = 0;
+
 // The enlarged tables live outside the game's heap. Taken from it (MEM1, 22 MiB, mission data
 // filling most of it), the extra room moved every block allocated after them, and the heap ran
 // short where it never does on hardware: the user's Revenge on Yavin (bonus row) stopped ~5
@@ -736,7 +789,12 @@ static PortTable s_portTables[] = {
     {"terrain span array", 0x7FD893E8u, 0x00100, 0x03F00},   // TerrainSetup (the Death Star; 2272 bytes at 8x)
     {"heightmap terrain rows", 0x7FD8A3C8u, 0x04100, 0x3BF00},  // HeightTerrainSetup (~95 KB in Yavin, 183 KB in Hoth)
     {"heightmap visible-tile list", kTileListRet, 0x40100, kTileListBytes * kTileListScale},  // HeightTerrainLists
+    {"terrain tile records", kTileRecordsRet, 0x04100, 0x1DF00},   // TerrainSetup: 12 bytes a record ...
+    {"terrain tile places", kTilePlacesRet, 0x22100, 0x5A000},     // ... and 36
+    {"tile queue pieces", kPiecesRet, 0x7C200, 0x80000},           // 0x7FC14850 (518,400 bytes in Endurance)
+    {"tile queue places", kPlacesRet, 0xFC300, 0x60000},           // (389,120)
 };
+static_assert(0xFC300 + 0x60000 <= kPortScratch - kPortArena);
 static_assert(0x40100 + kTileListBytes * kTileListScale <= kPortScratch - kPortArena);  // (the scratch comes after)
 
 void hle_HeapAlloc(Ctx& c) {
@@ -749,6 +807,30 @@ void hle_HeapAlloc(Ctx& c) {
         original = c.r[3], enlarged = c.r[3] * kTileListScale;
         s_tileListRecords = enlarged / 12;
         logf("wide", "heightmap terrain: room for %u visible tiles instead of %u", s_tileListRecords, original / 12);
+    } else if ((lr == GA(kPiecesRet) || lr == GA(kPlacesRet)) && c.r[3]) [[unlikely]] {
+        const bool places = lr == GA(kPlacesRet);
+        const u32 each = places ? 64 : 24, limit = c.r[3] / each, at = kQueueLimits + (places ? 2 : 0);
+        const u32 scale = std::min({kQueueScale, 0xFFFFu / limit, (places ? 0x60000u : 0x80000u) / c.r[3]});
+        if (scale > 1 && limit == u32(rd16(at))) {
+            original = c.r[3], enlarged = c.r[3] * scale;
+            wr16(at, u16(limit * scale));
+            s_queueLimitGame[places] = limit, s_queuePeak[places] = 0;
+            logf("wide", "terrain: room for %u tile %s to draw instead of %u", limit * scale, places ? "places" : "pieces", limit);
+        }
+    } else if ((lr == GA(kTileRecordsRet) || lr == GA(kTilePlacesRet)) && c.r[3] && c.r[3] < 0x40000) [[unlikely]] {
+        // (as many times the room as fits the slots, whole; not with the heightmap terrain's tables there)
+        const bool places = lr == GA(kTilePlacesRet);
+        const u32 each = places ? 36 : 12, limit = c.r[3] / each;
+        u32 scale = std::min({kTileRecordsScale, 0x7FFFu / limit, 0x1DF00u / (limit * 12), 0x5A000u / (limit * 36)});
+        if (s_portTables[1].block || s_portTables[2].block || (places && !s_portTables[3].block)) scale = 1;
+        if (scale > 1 && limit == u32(rd16(kTileLimit))) {
+            original = c.r[3], enlarged = c.r[3] * scale;
+            if (places) {
+                s_tileLimitGame = limit, s_tilePeak = 0;
+                wr16(kTileLimit, u16(limit * scale));
+                logf("wide", "terrain: room for %u fading tiles instead of %u", limit * scale, limit);
+            }
+        }
     } else if (lr == GA(0x7FD8A3C8u) && s_heightRowsExtra && c.r[3] > s_heightRowsExtra * 6) [[unlikely]] {
         // rows * 6 + n * 86 bytes: the table (4 bytes a row), a 2-byte array by rows, records
         enlarged = c.r[3], original = c.r[3] - s_heightRowsExtra * 6;
@@ -901,6 +983,10 @@ void hle_HeapFree(Ctx& c) {
             return;
         }
         logf("wide", "%s freed (the game's block %08X)", t->name, t->block);
+        if (t->lrUsa == kTilePlacesRet && s_tileLimitGame) {
+            wr16(kTileLimit, u16(s_tileLimitGame));
+            s_tileLimitGame = 0;
+        }
         c.r[3] = t->block;
         t->block = 0, t->size = 0;
     }
@@ -1388,13 +1474,18 @@ std::atomic<u32> s_setBits[2], s_clearBits[2];  // asked for by the menu, not ap
 // after Strike at the Core), 4 -> 3 with start point 0 (its own restart), anything else stays.
 // Retry is ABORT with mode 4: MissionStart runs again, takes the mission from +0x258 and the start
 // point from +0x25C (hle_MissionStart puts this attempt's back), clears +0x270 / +0x271 / +0x21A
-// and gives 3 lives. Found with R2_LOGFN on 0x7FD6BCF0 and R2_WATCH on the game object while
+// and gives 3 lives. The start point is the one the attempt began with, noted as MissionStart is
+// entered (kRetryNote, in memory the save states keep): within a mission of several parts (the Maw,
+// Ison Corridor) MissionStart raises +0x230 itself for each next part, and Retry with that one
+// restarted the part, with the stats at zero (issue #108). Found with R2_LOGFN on 0x7FD6BCF0 and R2_WATCH on the game object while
 // choosing REPLAY and ABORT (Strike at the Core), then reading MissionStart's generated code.
 namespace {
 std::atomic<bool> s_retryRequest{false};
 std::atomic<bool> s_retryOffered{false};  // a mission is being played (mission::retryAvailable)
 s64 s_retryStart = -1;  // the start point MissionStart gets back (hle_MissionStart), -1 none
 std::atomic<u16> s_retryButtons{0};  // START for the pause screen (port 1, with mouseMenuPadButtons)
+// the attempt being played: "RTRY", its mission, the start point it began with
+constexpr u32 kRetryNote = kPortScratch + 0x7F0, kRetryMagic = 0x52545259;
 }  // namespace
 
 void hle_MissionStart(Ctx& c) {
@@ -1403,7 +1494,19 @@ void hle_MissionStart(Ctx& c) {
         logf("game", "retry mission: mission %u starts again (start point %u)", rd32(GA(0x7FDE8258u)), u32(s_retryStart));
     }
     s_retryStart = -1;
+    wr32(kRetryNote, kRetryMagic);
+    wr32(kRetryNote + 4, rd32(GA(0x7FDE8258u)));
+    wr32(kRetryNote + 8, rd32(GA(0x7FDE825Cu)));
     ORIG(MissionStart)(c);
+}
+
+// The start point this attempt began with. A state saved by a version without the note: the first
+// one, but for missions 0 and 7 (their start points are the time of day, MissionStart never raises
+// them) and 10 (2 is a checkpoint of the game's own).
+static u32 attemptStart(u32 mission) {
+    if (rd32(kRetryNote) == kRetryMagic && rd32(kRetryNote + 4) == mission) return rd32(kRetryNote + 8);
+    const u32 now = rd32(GA(0x7FDE8230u));
+    return mission == 0 || mission == 7 || (mission == 10 && now == 2) ? now : 0;
 }
 
 static void retryFrame(u32 craft, bool cinematic) {
@@ -1448,13 +1551,14 @@ static void retryFrame(u32 craft, bool cinematic) {
         logf("game", "retry mission: not in a mission now, nothing done");
         return;
     }
-    const u32 mission = rd32(GA(0x7FDE822Cu)), start = rd32(GA(0x7FDE8230u));
+    const u32 mission = rd32(GA(0x7FDE822Cu)), start = attemptStart(mission);
     wr32(GA(0x7FDE8258u), mission);
     s_retryStart = start;
     wr32(GA(0x7FDE8254u), 4);  // mission mode's own restart (3 would show the results)
     wr8(GA(0x7FDE8270u), 1);   // aborted: no results, nothing recorded
     wr8(GA(0x7FDE821Au), 1);   // the mission ends
-    logf("game", "retry mission: mission %u (start point %u) ends as ABORT MISSION does", mission, start);
+    logf("game", "retry mission: mission %u (began at start point %u, now at %u) ends as ABORT MISSION does", mission, start,
+         rd32(GA(0x7FDE8230u)));
 }
 
 // --- Refund bonus missions (issue #66) ---------------------------------------------------------
@@ -1533,6 +1637,63 @@ static void refundFrame() {
     logf("game", "refund bonus missions: %s", result.c_str());
     std::lock_guard lk(s_refundMutex);
     s_refundResult = result;
+}
+
+// --- Pull back to the objective (setting objectivePull; discussion #104) -------------------------
+// Two script actions (ScriptRun 0x7FC94678 -> 0x7FC96968) give the player's craft a home: an object
+// (craft +0x644) and a distance (+0x648; 0: the object's own size). Past it the craft's update
+// (0x7FC36D38) has 0x7FC41FA4 (vtable +0x1D8) turn the craft toward that object a little every
+// frame - in the missions that set one, Raid on Bespin with each new platform. The update does so
+// only while the craft's byte +0x6FF is set; the game sets it when the craft is made (0x7FC2FC6C)
+// and never clears it. The option off clears it, so the game's own code leaves the craft alone.
+static void tileRecordsFrame() {  // (the peaks, for the log)
+    for (u32 i = 0; i < 2; i++) {
+        if (!s_queueLimitGame[i] || !rd16(kQueueLimits)) continue;
+        if (static const bool own = envFlag("R2_TILE_LIMIT"); own) wr16(kQueueLimits + i * 2, u16(s_queueLimitGame[i]));
+        const u32 n = rd32(kQueueCounts + i * 4), limit = rd16(kQueueLimits + i * 2);
+        if (n > limit || n < s_queuePeak[i] + s_queueLimitGame[i] / 4) continue;
+        s_queuePeak[i] = n;
+        if (n > s_queueLimitGame[i] * 3 / 4)
+            logf("wide", "terrain: %u of %u tile %s to draw used (the game's own limit: %u)%s", n, limit, i ? "places" : "pieces",
+                 s_queueLimitGame[i], n >= limit ? ": FULL, tiles left out" : "");
+    }
+    if (!s_tileLimitGame) return;
+    // R2_TILE_LIMIT=1 (tests): the game's own limit again, from the same save state
+    if (static const bool own = envFlag("R2_TILE_LIMIT"); own) wr16(kTileLimit, u16(s_tileLimitGame));
+    const u32 n = rd32(GA(0x80095FA0u)), limit = rd16(kTileLimit);
+    if (n > 0x8000 || n < s_tilePeak + 128 || n > limit) return;
+    s_tilePeak = n;
+    if (n > s_tileLimitGame * 3 / 4)
+        logf("wide", "terrain: %u of %u fading tile records used (the game's own limit: %u)%s", n, limit, s_tileLimitGame,
+             n >= limit ? ": FULL, tiles left out" : "");
+}
+
+static void objectivePullFrame(u32 craft) {
+    if (!craft) return;
+    const u8 want = settings::get().objectivePull ? 1 : 0;
+    if (rd8(craft + 0x6FF) != want) wr8(craft + 0x6FF, want);
+    static u32 lastHome = 0, lastFar = 0;
+    const u32 home = rd32(craft + 0x644), far = rd32(craft + 0x648);
+    // R2_PULL_LOG=1 (tests): twice a second how far home is, how much of that ahead (negative: behind),
+    // and whether the pull steers (craft +0x378 bit 0x400; +0x704 the wait after the last input)
+    if (static const bool log = envFlag("R2_PULL_LOG"); log && home) {
+        static u64 last = 0;
+        if (const u64 tb = tbNow(); tb - last > kTbClock / 2) {
+            last = tb;
+            double d[3], len = 0, ahead = 0;
+            for (u32 i = 0; i < 3; i++) {
+                d[i] = s2d(rd32(home + 0xA8 + i * 4)) - s2d(rd32(craft + 0xA8 + i * 4));
+                len += d[i] * d[i], ahead += d[i] * s2d(rd32(craft + 0x9C + i * 4));
+            }
+            logf("pull", "home %08X %.0f units away (%.0f ahead), limit %.0f, steering %d, wait %.1f s", home, std::sqrt(len), ahead,
+                 s2d(far), (rd32(craft + 0x378) & 0x400) != 0, s2d(rd32(craft + 0x704)));
+        }
+    }
+    if (home == lastHome && far == lastFar) return;
+    lastHome = home, lastFar = far;
+    if (home)
+        logf("game", "the mission pulls the craft back to object %08X past %.0f units (0: its size)%s", home, s2d(far),
+             want ? "" : ": switched off (objective_pull=0)");
 }
 
 namespace mission {
@@ -1808,7 +1969,7 @@ void hleSaveState(state::Writer& w) {
     w.section("HLE ");
     w.vec(s_weapons);
     for (const auto& t : s_portTables) w.pod(t.block), w.pod(t.size);  // (their data: memory.cpp)
-    w.pod(s_tileListRecords), w.pod(s_heightRowsExtra);
+    w.pod(s_tileListRecords), w.pod(s_heightRowsExtra), w.pod(s_tileLimitGame), w.pod(s_queueLimitGame);
     // the heap extension's blocks (their data: memory.cpp, with MEM1)
     std::vector<ExtCell> cells;
     for (const auto* m : {&s_extFree, &s_extUsed}) {
@@ -1823,7 +1984,8 @@ void hleLoadState(state::Reader& r) {
     r.section("HLE ");
     r.vec(s_weapons);
     for (auto& t : s_portTables) r.pod(t.block), r.pod(t.size);
-    r.pod(s_tileListRecords), r.pod(s_heightRowsExtra);
+    r.pod(s_tileListRecords), r.pod(s_heightRowsExtra), r.pod(s_tileLimitGame), r.pod(s_queueLimitGame);
+    s_tilePeak = s_queuePeak[0] = s_queuePeak[1] = 0;
     std::vector<ExtCell> cells;
     for (auto* m : {&s_extFree, &s_extUsed}) {
         r.vec(cells);
@@ -2559,7 +2721,7 @@ void hleAfterLoad() {
     float f;
     memcpy(&f, &bits, 4);
     const float display = s_displayAspect.load(std::memory_order_relaxed);
-    if (bits != k43 && f > 0.5f && f < 8.f && std::abs(f - display) >= 0.0005f && !oldGameAspect(f)) {
+    if (!cameraOwnAspect(f) && f > 0.5f && f < 8.f && std::abs(f - display) >= 0.0005f && !oldGameAspect(f)) {
         const u32 i = s_oldAspectCount.fetch_add(1, std::memory_order_relaxed);
         s_oldAspects[i % 8].store(f, std::memory_order_relaxed);
     }

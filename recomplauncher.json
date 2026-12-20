@@ -161,6 +161,29 @@
       }
     },
     {
+      "id": "objective_pull",
+      "label": "Pull back to the objective",
+      "group": "Game",
+      "help": "Some missions turn your craft back toward the objective once you are far from it (on the GameCube too). Off: you fly where you steer.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "objective_pull": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "objective_pull": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "objective_pull": "1"
+      }
+    },
+    {
       "id": "medal_progress",
       "label": "Medal progress",
       "group": "Game",
