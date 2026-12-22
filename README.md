@@ -47,6 +47,9 @@ discs' cards start with their own ID) over to bring your saves along.
 Requirements: Visual Studio 2022 Build Tools (C++), CMake 3.25+, Ninja, clang-cl (LLVM).
 
 ```powershell
+# 0. Once: online co-op's libraries (without them it is left out)
+powershell -ExecutionPolicy Bypass -File tools\build_netdeps.ps1
+
 # 1. Build: recompiles the game straight from your disc image (RVZ, WIA, ISO, GCM or CISO)
 powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Disc "<your Rogue Leader.rvz>"
 
@@ -80,6 +83,7 @@ xkbcommon, ALSA / PulseAudio / PipeWire, udev and D-Bus development packages) an
 under WSL2) works; the result needs glibc 2.38 or later (SteamOS 3.6+).
 
 ```bash
+tools/build_netdeps.sh                                    # once: online co-op's libraries (without them it is left out)
 tools/build_linux.sh --disc "<your Rogue Leader.rvz>"     # -> build/linux/red_two
 # an AppImage: the AppImage type 2 runtime (github.com/AppImage/type2-runtime, runtime-x86_64),
 # mksquashfs and patchelf
@@ -152,6 +156,17 @@ version is out and opens its page; install the new APK over the old one.
   controller: cross = A, circle = B, square = X, triangle = Y). Keyboard: WASD or arrows steer, Space = A (fire),
   Left Shift = B, E = X, Q = Y, R = Z, 1/2 = L/R, 3/4 = L/R half pressed, Enter = Start, IJKL = C-stick,
   TFGH = D-pad.
+- **Online co-op** (F1 or the launcher, MULTIPLAYER): fly Rogue Leader's missions with a friend, each
+  on your own screen, in your own craft. One of you presses **Host a game** and gives the other the
+  six-character code; the other types it under **Join with a code** (or picks your game under Open
+  games, if you switched on "Show in open games"). Then both start the game and choose a pilot. The
+  host picks the missions as always, and the partner comes along: through the hangar, where each picks
+  a craft, and into the mission, which begins once both are there. Kills, damage, triggers and the
+  objectives count for both; holding B skips a cutscene for both, pausing pauses both, a player with no
+  ships left takes one of the partner's, and the results are saved for both pilots. If the partner
+  leaves, the mission goes on alone. Save states are off meanwhile. Both need the same version of Red
+  Two. The connection goes through a relay, so neither sees the other's internet address; **Direct
+  connection** (off by default, needed on both sides) is faster and shows it to the partner.
 - **The game's menus** (the title and menus, the hangar, the pause screen, cutscenes) read a
   controller's face buttons by their labels: A / Cross accepts, B / Circle goes back, X / Square and
   Y / Triangle are X and Y, whatever the buttons do in flight, so controls rebound for flying leave

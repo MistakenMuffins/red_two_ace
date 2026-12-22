@@ -2,19 +2,34 @@
 # tools/region_match.py update; lines marked '# manual' were checked by hand and are kept.
 # '????????': no counterpart found (the port then refuses to use that address).
 7FC002C0 7FC00330 # manual: MissionStart, as in GSWP64 (the European build's 7FC00330 matches this one's uniquely)
-7FC0099C ???????? # function 7FC0099C not matched; MissionLoop
+7FC0099C 7FC00A84 # manual: MissionLoop (what MissionStart calls in the same place, 17th of its 23 calls)
 7FC03BDC 7FC03CD0 # code 7FC03BC4+18 -> 7FC03CB8+18 (order-diff, aligned 0.90); hle_game.cpp
 7FC06CA8 7FC06E0C # code 7FC06CA8+0 -> 7FC06E0C+0 (unique, same); CardCheckSlot
+7FC0CCD8 7FC0CE40 # code 7FC0CCD8+0 -> 7FC0CE40+0 (call, same); coop.cpp
+7FC0CF60 7FC0D0C8 # code 7FC0CF60+0 -> 7FC0D0C8+0 (unique, same); coop.cpp
 7FC14894 7FC149FC # code 7FC14850+44 -> 7FC149B8+44 (unique, same); hle_game.cpp
 7FC148A4 7FC14A0C # code 7FC14850+54 -> 7FC149B8+54 (unique, same); hle_game.cpp
 7FC14B8C 7FC14CF4 # code 7FC14B8C+0 -> 7FC14CF4+0 (unique, same); CameraProjection hle_game.cpp
 7FC14CEC 7FC14E54 # code 7FC14CEC+0 -> 7FC14E54+0 (unique, same); CameraSetup
+7FC2030C 7FC20488 # code 7FC2030C+0 -> 7FC20488+0 (unique, same); LevelObjectSpawn
 7FC23008 7FC23184 # code 7FC23008+0 -> 7FC23184+0 (unique, same); AreaTriggerUpdate
+7FC2E618 7FC2E794 # code 7FC2E618+0 -> 7FC2E794+0 (order, same); coop.cpp
+7FC3008C 7FC30208 # code 7FC3008C+0 -> 7FC30208+0 (unique, same); CraftSetup
+7FC350A4 7FC35220 # code 7FC350A4+0 -> 7FC35220+0 (unique, same); CraftDraw
 7FC396D4 7FC39850 # code 7FC396D4+0 -> 7FC39850+0 (unique, same); WeaponInit
 7FC397D4 7FC39950 # code 7FC397D4+0 -> 7FC39950+0 (unique, same); WeaponTrigger
 7FC39F24 7FC3A0A0 # code 7FC39F24+0 -> 7FC3A0A0+0 (unique, same); WeaponUpdate
 7FC3E528 7FC3E6A4 # code 7FC3E528+0 -> 7FC3E6A4+0 (unique, same); CraftDestroy hle_game.cpp
+7FC40BC8 7FC40D4C # code 7FC40BC8+0 -> 7FC40D4C+0 (unique, same); CraftAtEdge
+7FC440BC 7FC44240 # code 7FC440BC+0 -> 7FC44240+0 (unique, same); CraftManagerClose
+7FC442E8 7FC4446C # code 7FC442E8+0 -> 7FC4446C+0 (unique, same); CraftCreate coop.cpp
+7FC44664 7FC447E8 # code 7FC44664+0 -> 7FC447E8+0 (unique, same); CraftReadAhead coop.cpp
+7FC44994 7FC44B18 # code 7FC44994+0 -> 7FC44B18+0 (unique, same); CraftLoadModel
+7FC44A2C 7FC44BB0 # code 7FC44A2C+0 -> 7FC44BB0+0 (unique, same); coop.cpp
+7FC44B74 7FC44CF8 # code 7FC44B74+0 -> 7FC44CF8+0 (unique, same); CraftLoadTextures
+7FC44CFC 7FC44E80 # code 7FC44CFC+0 -> 7FC44E80+0 (unique, same); CraftLoadCockpit
 7FC45AFC 7FC45C80 # code 7FC45AFC+0 -> 7FC45C80+0 (unique, same); PlayerDeathCheck
+7FC4610C 7FC46290 # code 7FC4610C+0 -> 7FC46290+0 (order-diff, aligned 0.97); PlayerCreate
 7FC464B0 7FC46634 # code 7FC464B0+0 -> 7FC46634+0 (unique, same); StatsReset
 7FC46544 7FC466C8 # code 7FC46544+0 -> 7FC466C8+0 (unique, same); StatsTick
 7FC46644 7FC467C8 # code 7FC46644+0 -> 7FC467C8+0 (unique, same); StatsAccuracy hle_game.cpp
@@ -25,9 +40,11 @@
 7FC468C8 7FC46A4C # code 7FC468C8+0 -> 7FC46A4C+0 (unique, same); StatsObjectAdded
 7FC6BD1C 7FC6BEA0 # code 7FC6BD1C+0 -> 7FC6BEA0+0 (unique, same); ReticleLoad
 7FC6BFA8 7FC6C12C # code 7FC6BFA8+0 -> 7FC6C12C+0 (unique, same); ReticleDraw
-7FC6F1D0 7FC6F354 # code 7FC6F1D0+0 -> 7FC6F354+0 (unique, same); BoltFire
-7FC6F694 7FC6F818 # code 7FC6F694+0 -> 7FC6F818+0 (unique, same); MuzzleFlash
-7FC70A6C 7FC70BF0 # code 7FC70A6C+0 -> 7FC70BF0+0 (unique, same); TorpedoFire
+7FC6D64C 7FC6D7D0 # code 7FC6D64C+0 -> 7FC6D7D0+0 (unique, same); HitObject coop.cpp
+7FC6D6B0 7FC6D834 # code 7FC6D6B0+0 -> 7FC6D834+0 (unique, same); HitObjectId
+7FC6F1D0 7FC6F354 # code 7FC6F1D0+0 -> 7FC6F354+0 (unique, same); BoltFire coop.cpp
+7FC6F694 7FC6F818 # code 7FC6F694+0 -> 7FC6F818+0 (unique, same); MuzzleFlash coop.cpp
+7FC70A6C 7FC70BF0 # code 7FC70A6C+0 -> 7FC70BF0+0 (unique, same); TorpedoFire coop.cpp
 7FC8DE3C 7FC8DFCC # code 7FC8DE3C+0 -> 7FC8DFCC+0 (unique, same); CameraHFovAtan
 7FC924B8 7FC92648 # code 7FC924B8+0 -> 7FC92648+0 (unique, same); TerrainHull
 7FC92B7C 7FC92D0C # code 7FC92B7C+0 -> 7FC92D0C+0 (unique, same); TerrainRows
@@ -43,9 +60,12 @@
 7FCBE108 7FCBE2EC # code 7FCBE108+0 -> 7FCBE2EC+0 (unique, same); HeightTerrainNextRow
 7FCBE5F0 7FCBE7D4 # code 7FCBE5F0+0 -> 7FCBE7D4+0 (unique, same); HeightTerrainWalk
 7FCC0A00 7FCC0BE4 # code 7FCC0A00+0 -> 7FCC0BE4+0 (unique, same); HeightTerrainTiles
+7FCCBAAC 7FCCBC90 # code 7FCCBAAC+0 -> 7FCCBC90+0 (order-diff, aligned 1.00); HudCraftSymbols
+7FCCBE1C 7FCCC000 # code 7FCCBE1C+0 -> 7FCCC000+0 (unique, same); HudCraftSymbolsDrop
 7FCD5D08 7FCD6230 # code 7FCD5D08+0 -> 7FCD6230+0 (order-diff, aligned 0.99); TargetingRect
 7FCD6AC0 7FCD6FE8 # code 7FCD6AC0+0 -> 7FCD6FE8+0 (order-diff, aligned 0.99); TargetingDraw
 7FCD7D28 7FCD8250 # code 7FCD7D28+0 -> 7FCD8250+0 (order-diff, aligned 0.98); TargetingPass
+7FCDCD14 7FCDD2C8 # code 7FCDCD14+0 -> 7FCDD2C8+0 (unique, same); ObjectDamage
 7FD02AAC 7FD03114 # code 7FD02AAC+0 -> 7FD03114+0 (unique, same); MawShieldCoreUpdate
 7FD02BE8 7FD03250 # code 7FD02BE8+0 -> 7FD03250+0 (unique, same); MawShieldCoreDraw
 7FD02CC0 7FD03328 # code 7FD02CC0+0 -> 7FD03328+0 (unique, same); MawShieldPanelHit
@@ -88,6 +108,7 @@
 7FD76514 7FD77004 # code 7FD76514+0 -> 7FD77004+0 (unique, same); MissionResults
 7FD765F4 7FD770E4 # code 7FD765F4+0 -> 7FD770E4+0 (unique, same); MedalRank
 7FD7F244 7FD7FF4C # code 7FD7F244+0 -> 7FD7FF4C+0 (unique, same); PasscodeHash
+7FD8057C 7FD812F8 # code 7FD8057C+0 -> 7FD812F8+0 (unique, same); coop.cpp
 7FD8300C 7FD83D88 # code 7FD8300C+0 -> 7FD83D88+0 (unique, same); MovieUpdate
 7FD839A0 7FD8471C # code 7FD839A0+0 -> 7FD8471C+0 (unique, same); MovieEndDraw
 7FD89210 7FD8A210 # code 7FD89210+0 -> 7FD8A210+0 (unique, same); TerrainSetup
@@ -104,24 +125,29 @@
 7FDE3428 7FDEC3B8 # data exact (2 of 2 votes); hle_game.cpp
 7FDE6990 7FDEFF20 # manual: SELECT MISSION's state table (refund, hle_game.cpp): the address the lis/addi at 7FD8041C builds, the counterpart of the USA's 7FD7F714 (the matcher's data votes picked another release's)
 7FDE8000 7FDF1000 # data exact (1319 of 1319 votes); cpu.cpp
-7FDE821A 7FDF121A # data exact (11 of 11 votes); hle_game.cpp
-7FDE822C 7FDF1230 # data exact (271 of 271 votes); hle_game.cpp
-7FDE8230 7FDF1234 # data exact (128 of 128 votes); hle_game.cpp
-7FDE8254 7FDF1258 # data exact (21 of 21 votes); hle_game.cpp menu.cpp
-7FDE8258 7FDF125C # data exact (26 of 26 votes); hle_game.cpp
-7FDE825C 7FDF1260 # data exact (12 of 12 votes); hle_game.cpp
-7FDE8270 7FDF1274 # data exact (1 of 1 votes); hle_game.cpp
-7FDE8271 7FDF1275 # data exact (2 of 2 votes); hle_game.cpp
-7FDE8274 7FDF1278 # data exact (3 of 3 votes); hle_game.cpp
+7FDE8218 7FDF1218 # data exact (7 of 7 votes); coop.cpp
+7FDE8219 7FDF1219 # data exact (10 of 10 votes); coop.cpp
+7FDE821A 7FDF121A # data exact (11 of 11 votes); coop.cpp hle_game.cpp
+7FDE822C 7FDF1230 # data exact (271 of 271 votes); coop.cpp hle_game.cpp
+7FDE8230 7FDF1234 # data exact (128 of 128 votes); coop.cpp hle_game.cpp
+7FDE8254 7FDF1258 # data exact (21 of 21 votes); coop.cpp hle_game.cpp menu.cpp
+7FDE8258 7FDF125C # data exact (26 of 26 votes); coop.cpp hle_game.cpp
+7FDE825C 7FDF1260 # data exact (12 of 12 votes); coop.cpp hle_game.cpp
+7FDE8264 7FDF1268 # data exact (4 of 4 votes); coop.cpp
+7FDE826C 7FDF1270 # data exact (6 of 6 votes); coop.cpp
+7FDE8270 7FDF1274 # data exact (1 of 1 votes); coop.cpp hle_game.cpp
+7FDE8271 7FDF1275 # data exact (2 of 2 votes); coop.cpp hle_game.cpp
+7FDE8274 7FDF1278 # data exact (3 of 3 votes); coop.cpp hle_game.cpp
 7FDE8288 7FDF128C # data exact (89 of 89 votes); hle_game.cpp
-7FDE8294 7FDF1338 # data exact (71 of 71 votes); hle_game.cpp
-7FDE82A4 7FDF1348 # data exact (43 of 43 votes); hle_game.cpp
+7FDE8294 7FDF1338 # data exact (71 of 71 votes); coop.cpp hle_game.cpp
+7FDE82A4 7FDF1348 # data exact (43 of 43 votes); coop.cpp hle_game.cpp
 7FDE85C8 7FDF1668 # data exact (5 of 5 votes); hle_game.cpp
 7FDE8660 7FDF1700 # data exact (7 of 7 votes); hle_game.cpp
-7FDE8668 7FDF1708 # data exact (18 of 18 votes); hle_game.cpp
-7FDECF10 7FDF5FC0 # data exact (396 of 396 votes); hle_game.cpp
-7FDEFE14 7FDF8EC4 # data exact (746 of 746 votes); hle_game.cpp
-7FDF04F0 7FDF95A0 # data exact (139 of 139 votes); hle_game.cpp
+7FDE8668 7FDF1708 # data exact (18 of 18 votes); coop.cpp hle_game.cpp
+7FDECED0 7FDF5F80 # data exact (16 of 16 votes); coop.cpp
+7FDECF10 7FDF5FC0 # data exact (396 of 396 votes); coop.cpp hle_game.cpp
+7FDEFE14 7FDF8EC4 # data exact (746 of 746 votes); coop.cpp hle_game.cpp
+7FDF04F0 7FDF95A0 # data exact (139 of 139 votes); coop.cpp hle_game.cpp
 7FDF5A94 7FDFEB44 # data exact (1 of 1 votes); hle_game.cpp
 7FDF5E60 7FDFEF10 # data exact (157 of 157 votes); hle_game.cpp
 7FE0C670 7FE15724 # data exact (4 of 4 votes); hw.cpp
@@ -176,7 +202,7 @@
 80095CD0 80092B68 # data exact (78 of 78 votes); vm.cpp
 80095CE4 80092B7C # data exact (30 of 30 votes); vm.cpp
 80095D00 80092B98 # data exact (4 of 4 votes); vm.cpp
-80095D80 80092C18 # data exact (486 of 486 votes); hle_game.cpp
+80095D80 80092C18 # data exact (486 of 486 votes); coop.cpp hle_game.cpp
 80095D98 80092C30 # data exact (12 of 12 votes); hle_game.cpp
 80095DBC 80092C54 # data exact (10 of 10 votes); hle_game.cpp
 80095FA0 80092E40 # data exact (22 of 22 votes); hle_game.cpp
@@ -184,9 +210,11 @@
 80096220 800930C0 # data exact (24 of 24 votes); hle_game.cpp
 80096282 80093122 # data exact (20 of 20 votes); hle_game.cpp
 80096290 80093130 # data exact (20 of 20 votes); hle_game.cpp
+800962A8 80093148 # data exact (24 of 24 votes); coop.cpp
 800962E8 80093188 # data exact (36 of 36 votes); hle_game.cpp
 800962EC 8009318C # data exact (42 of 42 votes); hle_game.cpp
-800962EF 8009318F # data exact (42 of 42 votes); hle_game.cpp
+800962EE 8009318E # data exact (14 of 14 votes); coop.cpp
+800962EF 8009318F # data exact (42 of 42 votes); coop.cpp hle_game.cpp
 80096330 800931D0 # data exact (10 of 10 votes); hle_game.cpp
 800965D4 80093474 # data exact (12 of 12 votes); hw.cpp
 80096C64 80093B3C # data exact (2 of 2 votes); hle_game.cpp
