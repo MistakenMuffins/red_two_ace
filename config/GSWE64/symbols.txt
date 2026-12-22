@@ -81,6 +81,9 @@
 7FC44CFC CraftLoadCockpit        # (craft manager) pl_<name>_cockpit in place of the craft's textures, in the same buffer, and the model plCockpit
 7FC3008C CraftSetup              # (craft) vtable +0xE0: loads the craft's files, makes its model (+0xC8), then its cockpit (+0xE8, kept at +0x384)
 7FC350A4 CraftDraw               # (craft, pass) vtable +0x14, every class: the model, in play at the camera + its +0x3A0
+7FC6D64C HitObject               # (hit, object): the object's own damage method (vtable +0x18). With HitObjectId, every hit there is. hit: +4 who fired it (id), +8 their side, +0xC kind, +0x10 amount, +0x14 -> direction, +0x18 -> where (position, ..., +0x58 the object's id)
+7FC6D6B0 HitObjectId             # (hit, object's id): as HitObject
+7FC40BC8 CraftAtEdge             # (craft) -> 1 while the craft is turned back at the level's edge (vtable +0x1A8/+0x1B4; the box: 0x7FDEFE14 +0xF4 on, +0xF8 min, +0x104 max): state +0x370 = 6 and the camera's turn-back path
 7FC44664 CraftReadAhead          # (craft manager, class; 15 none) reads a class's three files into ARAM, so that they load at once
 7FCCBAAC HudCraftSymbols         # (HUD 0x7FDF6310) the player's craft and secondary weapon as wireframes: plSymbol, plSecondary
 7FCCBE1C HudCraftSymbolsDrop     # (HUD) frees them

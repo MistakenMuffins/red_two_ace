@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "coop.h"
 #include "runtime.h"
 #include "achievements.h"
 #include "mods.h"
@@ -282,6 +283,10 @@ std::string slotInfo(int slot) {
 
 void request(Op op, int slot) {
     if (slot < 1 || slot > kSlots) return;
+    if (coop::session()) {  // (the partner's game would not go back with this one)
+        gfx::toast("NO SAVE STATES IN CO-OP");
+        return;
+    }
     s_op = op;
     s_slot = slot;
     g_pending = true;

@@ -12,6 +12,8 @@
 // The look: a holo-display over a starfield - a chamfered navy panel with glowing gold edges,
 // corner brackets and scanlines, Star Wars crawl gold for titles, the radar's amber for
 // highlights, Bahnschrift (Windows' DIN-style face) for type.
+#include "../coop.h"
+#include "../coop_net.h"
 #include "gx_bridge.h"
 
 #include <SDL3/SDL_dialog.h>
@@ -217,9 +219,9 @@ bool padTest() {
 }
 
 // GAME (start / reset, the disc, updates, Discord, Buy Me a Coffee in the launcher, quit) has its own tab since 2026-11-25 (issue #53;
-// it was the top of DISPLAY): R2_MENU_SECTION numbers moved up by one from DISPLAY on.
-enum Section { Game, Display, Gameplay, Audio, Controls, Cheats, Achievements, Mods, SectionCount };
-const char* const kSectionNames[SectionCount] = {"GAME", "DISPLAY", "GAMEPLAY", "AUDIO", "CONTROLS", "CHEATS", "ACHIEVEMENTS", "MODS"};
+// it was the top of DISPLAY): R2_MENU_SECTION numbers moved up by one from DISPLAY on, and again with MULTIPLAYER.
+enum Section { Game, Multiplayer, Display, Gameplay, Audio, Controls, Cheats, Achievements, Mods, SectionCount };
+const char* const kSectionNames[SectionCount] = {"GAME", "MULTIPLAYER", "DISPLAY", "GAMEPLAY", "AUDIO", "CONTROLS", "CHEATS", "ACHIEVEMENTS", "MODS"};
 int s_section = 0;
 int s_rowSel[SectionCount] = {};    // each page's selected row
 int s_rowCount[SectionCount] = {};  // the rows each page had when it was last drawn
@@ -1708,6 +1710,86 @@ void phoneCode(const ra::PhoneLogin& ph) {
 }
 #endif
 
+// Online co-op (coop.cpp, coop_net.cpp): host a game or join one; the host then chooses the missions in the game
+std::string s_coopCode;  // typed
+bool s_confirmLeave = false, s_coopBadCode = false;
+void coopOpen(settings::Settings& s, bool host, const std::string& code) {
+    coopnet::Link link;
+    link.host = host;
+    link.code = code;
+    link.direct = s.coopDirect;
+    link.listed = host && s.coopListed;
+    link.name = s.coopName;
+    link.about = "Choosing a mission";
+    coopnet::open(link);
+    s_confirmLeave = false;
+}
+void pageMultiplayer(settings::Settings& s) {
+    heading("ONLINE CO-OP");
+    if (!coopnet::available()) {
+        infoRow("Online co-op", "Not in this build", "This build of Red Two was made without online play.", kDim);
+        return;
+    }
+    if (coopnet::active()) {
+        const std::string status = coopnet::status(), code = coopnet::code();
+        infoRow("Status", status, coopnet::hosting() ? "Fly Rogue Leader's missions together: once your partner is here, choose a mission in the game as always "
+                                                       "and they come along. Each of you picks a craft and flies on their own screen."
+                                                     : "Once you are linked, start the game and choose your pilot: the host chooses the missions, and you come "
+                                                       "along. Each of you picks a craft and flies on their own screen.",
+                coopnet::failed() ? kAmber : coopnet::linked() ? kGold : kText);
+        if (coopnet::hosting() && !code.empty()) {
+            if (buttonRow("Your code", code.c_str(), "Your partner types this under Join with a code in their Red Two. Press to copy it.", kAmber))
+                ImGui::SetClipboardText(code.c_str());
+        }
+        if (coopnet::linked()) {
+            const std::string name = coop::partnerName();
+            if (!name.empty()) infoRow("Partner", name, "Who flies with you.");
+            if (const int ms = coopnet::roundTripMs(); ms >= 0)
+                infoRow("Round trip", std::to_string(ms) + " ms", "How long a message to your partner's game and back takes.");
+        }
+        if (confirmRow(coopnet::hosting() ? "Close the game" : "Leave the game", "LEAVE", "PRESS AGAIN: LEAVE", s_confirmLeave,
+                       "Ends online co-op. A mission you are flying goes on alone."))
+            coopnet::close();
+        return;
+    }
+    if (textRow("Your name", s.coopName, false, "What your partner sees (up to 16 letters).")) {
+        std::string name;
+        for (const char ch : s.coopName)
+            if (u8(ch) >= 0x20 && u8(ch) < 0x7F && name.size() < 16) name += ch;
+        s.coopName = name.empty() ? "Pilot" : name;
+        s_changed = true;
+    }
+    if (buttonRow("Host a game", "HOST", "Open a game for one partner: you get a code for them, and choose the missions you fly together.", kAmber))
+        coopOpen(s, true, "");
+    if (toggleRow("Show in open games", s.coopListed, "Your game appears by your name in everyone's list of open games, for anyone to join. Off: only with your code."))
+        s_changed = true;
+    if (textRow("Join with a code", s_coopCode, false, "The six letters and digits your partner's Red Two shows them.")) {
+        const std::string code = coopnet::cleanCode(s_coopCode);
+        s_coopBadCode = code.empty() && !s_coopCode.empty();
+        if (!code.empty()) coopOpen(s, false, code);
+        s_coopCode.clear();
+    }
+    if (s_coopBadCode) infoRow("Code", "That is not a code: it has six letters and digits", "Check it with your partner and type it again.", kAmber);
+    if (toggleRow("Direct connection", s.coopDirect,
+                  "On: the two games connect straight to each other where they can, which is faster; your partner's computer then learns your "
+                  "internet address, and yours theirs. Off: everything goes through a relay and neither sees the other's address. A direct "
+                  "connection needs it on for both."))
+        s_changed = true;
+    heading("OPEN GAMES");
+    const std::vector<coopnet::Room> rooms = coopnet::rooms();
+    if (rooms.empty()) infoRow("Open games", "None right now", "Games other players show to everyone. Host one yourself, or join a friend's with their code.", kDim);
+    int n = 0;
+    for (const coopnet::Room& r : rooms) {
+        ImGui::PushID(n++);
+        const bool full = r.players >= r.max;
+        static std::string help;
+        help = !r.same ? "Another version of Red Two: both need the same one." : full ? "This game has its two players." : r.about.empty() ? "Join this game." : r.about;
+        if (buttonRow(r.name.c_str(), !r.same ? "OTHER VERSION" : full ? "FULL" : "JOIN", help.c_str(), r.same && !full ? kText : kDim) && r.same && !full)
+            coopOpen(s, false, r.code);
+        ImGui::PopID();
+    }
+}
+
 void pageAchievements(settings::Settings& s) {
     const ra::Status st = ra::status();
     heading("RETROACHIEVEMENTS");
@@ -3123,6 +3205,7 @@ bool drawMenu(settings::Settings& s, float t) {
         s_row = 0;
         switch (s_section) {
         case Game: pageGame(s); break;
+        case Multiplayer: pageMultiplayer(s); break;
         case Display: pageDisplay(s); break;
         case Gameplay: pageGameplay(s); break;
         case Audio: pageAudio(s); break;
@@ -3174,7 +3257,7 @@ bool drawMenu(settings::Settings& s, float t) {
     return true;
 }
 
-// R2_MENU_BIND_TEST=1 (with R2_MENU=1 R2_MENU_SECTION=4, automated runs only: their bindings
+// R2_MENU_BIND_TEST=1 (with R2_MENU=1 R2_MENU_SECTION=5, automated runs only: their bindings
 // live in build/test_cache): rebinds A and STICK UP on the keyboard through synthetic key
 // presses, logs the results, then resets the keyboard profile.
 void pushKey(SDL_Scancode sc) {
@@ -3189,7 +3272,7 @@ void pushKey(SDL_Scancode sc) {
         SDL_PushEvent(&e);
     }
 }
-// R2_MENU_TEXT_TEST=1 (with R2_MENU=1 R2_MENU_SECTION=6 R2_MENU_ROW=1 and R2_INPUT set): types
+// R2_MENU_TEXT_TEST=1 (with R2_MENU=1 R2_MENU_SECTION=7 R2_MENU_ROW=1 and R2_INPUT set): types
 // into the achievements page's user name row through synthetic key and text events
 void pushText(const char* text) {
     SDL_Event e{};
@@ -4102,6 +4185,37 @@ void menuDraw() {
             drawText(fg, s_fontGame, px, ImVec2(at.x + sh, at.y + sh), IM_COL32(0, 0, 0, int(215 * a)), txt, sp);
             drawText(fg, s_fontGame, px, at, col, txt, sp);
         };
+        if (!s_launcher) {  // online co-op: the partner's name at their craft, what the two wait for
+            const coop::Overlay o = coop::overlay();
+            const float W = io.DisplaySize.x, H = io.DisplaySize.y;
+            const auto centered = [&](float px, float y, ImU32 col, const std::string& txt) {
+                shadowText(px, ImVec2((W - textWidth(s_fontGame, px, txt.c_str(), 1.f * ui)) * 0.5f, y), col, txt.c_str(), 1.f * ui, 1.f);
+            };
+            if (!o.center.empty()) centered(38.f * ui, H * 0.3f, kGold, o.center);
+            if (!o.line.empty()) centered(26.f * ui, 22.f * ui, kGold, o.line);
+            if (o.placed) {
+                const float a = displayAspect() > 0.f ? displayAspect() : W / H;
+                const float fw = std::min(W, H * a), fh = std::min(H, W / a), px = 24.f * ui;
+                float x = o.behind ? -o.x : o.x, y = o.behind ? -o.y : o.y;
+                const float edge = 0.92f, far = std::max(std::abs(x), std::abs(y));
+                const bool off = o.behind || far > edge;
+                if (off) x *= edge / std::max(far, 0.01f), y *= edge / std::max(far, 0.01f);
+                const ImVec2 at(W * 0.5f + x * fw * 0.5f, H * 0.5f - y * fh * 0.5f);
+                char tag[48];
+                if (o.away > 300) snprintf(tag, sizeof tag, "%s  %.1f", o.name.c_str(), o.away / 1000);
+                else snprintf(tag, sizeof tag, "%s", o.name.c_str());
+                const float tw = textWidth(s_fontGame, px, tag, 1.f * ui);
+                const ImU32 col = IM_COL32(130, 225, 130, 230);
+                if (off) {  // an arrow toward them
+                    const float n = std::max(std::hypot(x * fw, y * fh), 1.f), dx = x * fw / n, dy = -y * fh / n, r = 11.f * ui;
+                    fg->AddTriangleFilled(ImVec2(at.x + dx * r, at.y + dy * r), ImVec2(at.x - dx * r - dy * r * 0.8f, at.y - dy * r + dx * r * 0.8f),
+                                          ImVec2(at.x - dx * r + dy * r * 0.8f, at.y - dy * r - dx * r * 0.8f), col);
+                }
+                const float tx = std::clamp(at.x - tw * 0.5f, 8.f * ui, std::max(8.f * ui, W - tw - 8.f * ui));
+                const float ty = off && at.y < H * 0.5f ? at.y + 16.f * ui : at.y - 52.f * ui;
+                shadowText(px, ImVec2(tx, ty), col, tag, 1.f * ui, 0.8f);
+            }
+        }
         const MovieOverlay mv = movieOverlay();
         if (mv.active && mv.totalSec > 0.0) {
             float ox, oy, sx, sy;

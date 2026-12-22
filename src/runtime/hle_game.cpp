@@ -180,6 +180,13 @@ void hle_SceneSkipAllowed(Ctx& c) {
         s_sceneSkipTb = tbNow();
         s_nativeSkipFallbackSecs = 0.0;
         logf("skip", "the game's own skip of scene %u", c.r[3]);
+        coop::skipped(c.r[3]);
+        c.r[3] = 1;
+        return;
+    }
+    if (coop::skipWanted(c.r[3])) {
+        s_sceneSkipTb = tbNow();
+        logf("skip", "scene %u skipped by the partner", c.r[3]);
         c.r[3] = 1;
         return;
     }
@@ -312,7 +319,9 @@ void hle_GameFrameDelta(Ctx& c) {
         if (s_nativeSkipFallbackSecs <= 0.0) {
             s_nativeSceneSkip = false;
             s_nativeSkipFallbackSecs = 0.0;
-            if (!inFrontEndMenu && cinematic) {
+            if (coop::session()) {
+                logf("skip", "the scene has no skip of its own: it plays on (co-op: the two games stay in step)");
+            } else if (!inFrontEndMenu && cinematic) {
                 s_skip = true;
                 logf("skip", "the scene has no skip of its own: running it flat out to the next gameplay");
                 viSetRate(kSkipHz);
@@ -1101,6 +1110,7 @@ static void mawGateWalls(u32 list) {
 
 void hle_AreaTriggerUpdate(Ctx& c) {
     if (const u32 list = rd32(c.r[3] + 0x34)) mawGateWalls(list);
+    if (coop::areaTriggers(c, ORIG(AreaTriggerUpdate))) return;
     ORIG(AreaTriggerUpdate)(c);
 }
 
@@ -1360,12 +1370,14 @@ static void aimShot(u32 rows, const char* what) {
 }
 
 void hle_BoltFire(Ctx& c) {  // (only the player's guns call it)
-    aimShot(c.r[3], "bolt");
+    if (!coop::replaying()) aimShot(c.r[3], "bolt");
+    coop::boltFired(c);
     ORIG(BoltFire)(c);
 }
 
 void hle_TorpedoFire(Ctx& c) {
     if (const u32 craft = playerCraft(); craft && c.r[5] == rd32(craft + 0x14)) aimShot(c.r[3], "torpedo");
+    coop::torpedoFired(c);
     ORIG(TorpedoFire)(c);
 }
 
@@ -1405,6 +1417,10 @@ void hle_CutsceneVideoDraw(Ctx& c) {
 // returns 1. With the cheat it reports the life lost without taking it.
 void hle_LoseLife(Ctx& c) {
     if (settings::get().infiniteLives && rd8(GA(0x800962EFu)) != 0x21) {
+        c.r[3] = 1;
+        return;
+    }
+    if (coop::lifeLost()) {
         c.r[3] = 1;
         return;
     }
@@ -1496,6 +1512,7 @@ void hle_MissionStart(Ctx& c) {
         logf("game", "retry mission: mission %u starts again (start point %u)", rd32(GA(0x7FDE8258u)), u32(s_retryStart));
     }
     s_retryStart = -1;
+    coop::missionStart();
     wr32(kRetryNote, kRetryMagic);
     wr32(kRetryNote + 4, rd32(GA(0x7FDE8258u)));
     wr32(kRetryNote + 8, rd32(GA(0x7FDE825Cu)));

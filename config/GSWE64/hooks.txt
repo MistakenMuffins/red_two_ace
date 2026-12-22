@@ -63,7 +63,11 @@ hle     CraftDraw
 hle     HudCraftSymbols
 hle     HudCraftSymbolsDrop
 hle     StatsObjectDestroyed
-hle     ObjectDamage
+hle     HitObject
+hle     HitObjectId
+hle     MuzzleFlash
+hle     MissionLoop
+hle     CraftAtEdge
 hle     LevelObjectSpawn
 hle     CraftDestroy
 hle     WeaponInit

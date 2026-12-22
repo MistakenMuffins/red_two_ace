@@ -62,6 +62,11 @@ struct Settings {
     // Discord Rich Presence (discord.cpp): the player's Discord profile shows the mission and what
     // they are doing in it, through the Discord app on this computer. Off: nothing goes to Discord.
     bool discordPresence = true;
+    // Online co-op (coop.cpp; the MULTIPLAYER tab): the name the partner sees, whether a hosted game is in the list of
+    // open ones, whether a direct connection may be used (faster, but each player's address reaches the other's
+    // machine; else only the private relay)
+    std::string coopName = "Pilot";
+    bool coopListed = false, coopDirect = false;
     // The game disc image chosen in the launcher (its disc page): used at every start unless
     // --disc gives another; empty or unusable: found next to the program, else asked for.
     std::string discPath;
