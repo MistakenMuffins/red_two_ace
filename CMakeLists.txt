@@ -301,6 +301,7 @@ set(R2_RUNTIME_SOURCES
     src/runtime/save_sync.cpp
     src/runtime/recomp_saves_client.cpp
     src/runtime/coop.cpp
+    src/runtime/coop_menu.cpp
     src/runtime/coop_net.cpp
     src/runtime/netrelay.cpp)
 if(ANDROID)

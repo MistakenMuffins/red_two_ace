@@ -111,6 +111,9 @@ hle     HeightTerrainTiles
 hle     MissionResults
 # Medal progress: the medals' requirements, kept when the front end loads them
 hle     FrontEndInit
+# Online co-op: MULTIPLAYER on the OPTIONS screen, and its own screens there (coop_menu.cpp)
+hle     OptionsSetup
+hle     OptionsInput
 # The game's own dither (a screen-space texture sized for 640x480): a coarse grid at higher resolutions
 hle     DitherStrength
 # Prisons of the Maw: the two dialogue gates before the force field reach the sky (the user flew over one)

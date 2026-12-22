@@ -1,6 +1,7 @@
 // Game-side hooks (hooks.txt) for the port's options: frame rate, skips, cheats (settings.h).
 #include "table.h"
 #include "coop.h"
+#include "coop_menu.h"
 #include "runtime.h"
 #include "discord.h"
 #include "gyro.h"
@@ -2736,6 +2737,7 @@ void hleAfterLoad() {
     }
     s_nativeSceneSkip = false;
     portUiAfterLoad();
+    coopmenu::afterLoad();
     const u32 bits = rd32(GA(0x80099548u));  // the world camera's (see setGameAspect)
     s_aspectWritten = bits;
     float f;
