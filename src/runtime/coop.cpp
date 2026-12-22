@@ -18,7 +18,7 @@
 //
 // Tests: R2_COOP_TEST=host | join (opens a listed-nowhere game / joins the one in R2_COOP_CODE_FILE, by itself),
 // R2_COOP_MISSION=<mission>[:<craft index>] (starts it from the title, once linked if a game is open; h: from SELECT
-// MISSION through its hangar, s: from there straight), R2_COOP_LOG=1.
+// MISSION through its hangar, s: from there straight), R2_COOP_RELAY=1 (no direct connection), R2_COOP_LOG=1.
 #include "coop.h"
 
 #include <algorithm>
@@ -840,7 +840,7 @@ void tests(Ctx& c) {
         coopnet::Link link;
         link.host = !strcmp(what, "host");
         link.code = "FILE";
-        link.direct = true;
+        link.direct = !envFlag("R2_COOP_RELAY");
         link.name = what;
         link.listed = envFlag("R2_COOP_LISTED");
         coopnet::open(link);
