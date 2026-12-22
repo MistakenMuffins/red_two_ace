@@ -1,8 +1,8 @@
-// Online co-op in the game's own menus: MULTIPLAYER on the OPTIONS screen, and its screens (host, join with a code,
-// open games, name). They are the game's: its text and font, its row icons, its transitions, colors and sounds. What
-// they do is coop_net.cpp's, as for the port's MULTIPLAYER tab.
+// Online co-op in the game's own menus: MULTIPLAYER on the title screen, between START and OPTIONS, and its screens
+// (host, join with a code, open games, name). They are the game's: its text and font, its row icons, its transitions, colors and sounds. What
+// they do is coop_net.cpp's.
 //
-// The front end (menu object r3 = [r13-0x4AB8]) has a setup and an input function per screen. All of these are screen 6,
+// The front end (menu object r3 = [r13-0x4AB8]) has a setup and an input function per screen. All but the title are screen 6,
 // OPTIONS, entered again with another page (kPage): its picture has a marker node for the title and one for each of
 // seven rows, the last (BACK) set apart, and one for each row's icon. A row is a text slot (108 bytes, [menu+0x3B80]) and an icon
 // (44 bytes, [menu+0x6520]) that stand at their nodes; rows 0..[menu+0x24]-1 are what the player moves over, any other
@@ -28,7 +28,7 @@
 namespace rt {
 namespace {
 
-enum Page : u32 { Options, Main, JoinCode, Games, Name };
+enum Page : u32 { Options, Main, JoinCode, Games, Name, HostPage };
 
 // In saved states, as the screen they belong to is
 constexpr u32 kPage = kPortScratch + 0x648, kPageMagic = 0x4D500000;
@@ -43,7 +43,7 @@ constexpr int kTitleSlot = 9, kFirstInfo = 10;
 
 enum Pressed : u8 { PadUp = 1, PadDown = 2, PadLeft = 4, PadRight = 8, PadA = 0x10, PadB = 0x20, PadStart = 0x40 };
 
-enum class Do { Nothing, Host, Join, Games, Name, Listed, Direct, Code, Leave, Back, Room };
+enum class Do { Nothing, HostScreen, Host, Join, Games, Name, Listed, Direct, Code, Leave, Back, Room };
 
 struct Line {
     int line = 0;              // the node it stands at: 0..6
@@ -58,6 +58,7 @@ struct Line {
 
 Page s_next = Options;
 bool s_haveNext = false;
+bool s_toTitle = false;       // back to the title from one of ours: to MULTIPLAYER
 bool s_stale = true;           // the slots do not hold s_shown (another screen, a loaded state)
 std::vector<Line> s_shown;     // what the slots show
 std::vector<Line> s_items;     // its rows, by the game's selection
@@ -96,7 +97,7 @@ struct Frame {
 
 Page page() {
     const u32 v = rd32(kPage);
-    return (v & 0xFFFF0000u) == kPageMagic && (v & 0xFFFF) <= Name ? Page(v & 0xFFFF) : Options;
+    return (v & 0xFFFF0000u) == kPageMagic && (v & 0xFFFF) <= HostPage ? Page(v & 0xFFFF) : Options;
 }
 
 void writeString(u32 at, const std::string& s, size_t room) {
@@ -128,12 +129,12 @@ void sound(Ctx& c, u32 id) {
 void color(u32 slot, u8 r, u8 g, u8 b) { wr8(slot + 28, r), wr8(slot + 29, g), wr8(slot + 30, b), wr8(slot + 31, 0xFF); }
 
 // A slot set up as the game's own text `id` is (font, size, place at its node), with other words if there are any
-void setSlot(Ctx& c, u32 menu, int i, const char* id, int node, const std::string& text, float x, float y, float scale) {
+void setSlot(Ctx& c, u32 menu, int i, const char* id, int node, const std::string& text, float x, float y, float scale, u32 how = 1) {
     const u32 slot = slotAt(menu, i);
     writeString(kIdString, id, 0x80);
     c.r[3] = kIdString;
     dispatch(c, GA(0x7FD58DD8u));
-    c.r[4] = slot, c.r[5] = 1;
+    c.r[4] = slot, c.r[5] = how;
     c.f[1] = c.ps1[1] = x;
     c.f[2] = c.ps1[2] = y;
     dispatch(c, GA(0x7FD58EF0u));
@@ -168,6 +169,14 @@ void turnTo(Ctx& c, u32 menu, Page p, int selection) {
     s_haveNext = true;
     s_leaveAsked = false;
     enter(c, menu, 6, selection);
+}
+void goBack(Ctx& c, u32 menu, Page p) {
+    if (p == Main) {
+        s_toTitle = true;
+        enter(c, menu, 4, 1);
+    } else {
+        turnTo(c, menu, Main, p == HostPage ? 0 : p == JoinCode ? 1 : p == Name ? 3 : 2);
+    }
 }
 // as the game's screens do for A on a row: its sound, another film behind the text, the flash at the row
 void accept(Ctx& c, u32 menu, int item, bool film = true) {
@@ -211,12 +220,13 @@ std::vector<Line> content(Page p) {
     std::vector<Line> out;
     const auto row = [&](int line, const std::string& text, Do what, bool dim = false) { out.push_back({line, text, what, dim}); };
     if (p == Main && !coopnet::active()) {
-        row(0, "HOST A GAME", Do::Host);
+        row(0, "HOST A GAME", Do::HostScreen);
         row(1, "JOIN WITH A CODE", Do::Join);
         row(2, "OPEN GAMES", Do::Games);
         row(3, "YOUR NAME: " + s.coopName, Do::Name);
-        row(4, std::string("SHOW IN OPEN GAMES: ") + (s.coopListed ? "ON" : "OFF"), Do::Listed);
-        row(5, std::string("DIRECT CONNECTION: ") + (s.coopDirect ? "ON" : "OFF"), Do::Direct);
+        row(4, std::string("DIRECT CONNECTION: ") + (s.coopDirect ? "ON" : "OFF"), Do::Direct);
+        wrap(out, 5, s.coopDirect ? "FASTER, IF BOTH HAVE IT ON. YOUR PARTNER CAN SEE YOUR INTERNET ADDRESS"
+                                  : "THROUGH A RELAY: NEITHER SEES THE OTHER'S INTERNET ADDRESS", true);
     } else if (p == Main) {
         const std::string code = coopnet::code();
         if (coopnet::linked()) {
@@ -228,11 +238,17 @@ std::vector<Line> content(Page p) {
         } else if (coopnet::hosting() && !code.empty()) {
             row(0, "YOUR CODE: " + code, Do::Code);
             wrap(out, 1, seconds() - s_copiedAt < 3 ? "THE CODE IS COPIED: PASTE IT TO YOUR PARTNER"
+                                                    : s.coopListed ? "YOUR GAME IS OPEN TO ANYONE. A FRIEND CAN ALSO TYPE THIS CODE. WAITING FOR A PARTNER"
                                                     : "YOUR PARTNER TYPES IT UNDER JOIN WITH A CODE. WAITING FOR THEM", true);
         } else {
             wrap(out, 0, coopnet::status(), false);
         }
         row(4, s_leaveAsked ? "LEAVE: ARE YOU SURE?" : coopnet::hosting() ? "CLOSE THE GAME" : "LEAVE THE GAME", Do::Leave);
+    } else if (p == HostPage) {
+        row(0, "START HOSTING", Do::Host);
+        row(1, std::string("OPEN GAME: ") + (s.coopListed ? "ON" : "OFF"), Do::Listed);
+        wrap(out, 2, s.coopListed ? "ANYONE CAN JOIN: YOUR GAME IS IN THE LIST OF OPEN GAMES, BY YOUR NAME"
+                                  : "ONLY A FRIEND WITH YOUR CODE CAN JOIN", true);
     } else if (p == Games) {
         int line = 0;
         for (const coopnet::Room& r : coopnet::rooms()) {
@@ -270,12 +286,14 @@ const char* titleOf(Page p) {
     case JoinCode: return "JOIN WITH A CODE";
     case Games: return "OPEN GAMES";
     case Name: return "YOUR NAME";
+    case HostPage: return "HOST A GAME";
     default: return "MULTIPLAYER";
     }
 }
 
 constexpr const char* kRowText = "FrntEnd_opts_main_specialFeatures";
 constexpr const char* kBackText = "FrntEnd_opts_main_back";
+constexpr const char* kTitleOptions = "FrntEnd_StartScrn_options";
 constexpr const char* kTitleText = "FrntEnd_opts_main_options";
 
 int textNode(int line) { return 4 + line * 2; }
@@ -414,7 +432,7 @@ void editFrame(Ctx& c, u32 menu, Page p, u8 pressed) {
     }
     if (back) {
         sound(c, 0x1E2);
-        turnTo(c, menu, Main, p == Name ? 3 : 1);
+        goBack(c, menu, p);
     } else if (done && p == Name) {
         std::string name = s_edit;
         name.erase(0, std::min(name.size(), name.find_first_not_of(' ')));
@@ -440,9 +458,14 @@ void choose(Ctx& c, u32 menu, Page p, int item) {
     const Line l = s_items[size_t(item)];
     if (l.what != Do::Leave) s_leaveAsked = false;
     switch (l.what) {
+    case Do::HostScreen:
+        accept(c, menu, item);
+        turnTo(c, menu, HostPage, 0);
+        break;
     case Do::Host:
-        accept(c, menu, item, false);
+        accept(c, menu, item);
         coop::open(true, "");
+        turnTo(c, menu, Main, 0);
         break;
     case Do::Join:
         accept(c, menu, item);
@@ -487,7 +510,7 @@ void choose(Ctx& c, u32 menu, Page p, int item) {
         break;
     case Do::Back:
         refuse(c, menu, item);  // (BACK's own sound)
-        turnTo(c, menu, p == Main ? Options : Main, p == Main ? 6 : 2);
+        goBack(c, menu, p);
         break;
     case Do::Nothing: break;
     }
@@ -495,7 +518,42 @@ void choose(Ctx& c, u32 menu, Page p, int item) {
 
 }  // namespace
 
-// OPTIONS' setup (menu object r3). The game's own page gets MULTIPLAYER before BACK, whose row and the title's move on.
+// The title screen's setup (menu object r3): START, OPTIONS. MULTIPLAYER goes between them.
+void hle_TitleSetup(Ctx& c) {
+    const u32 menu = c.r[3];
+    const bool ours = s_toTitle;
+    s_toTitle = false;
+    ORIG(TitleSetup)(c);
+    if (!coopnet::available()) return;
+    Frame f(c);
+    for (int i = 1; i <= 2; i++) {  // (the game's own places: START at 160, 80, OPTIONS at 160, 107)
+        setSlot(c, menu, i, kTitleOptions, -1, i == 1 ? "MULTIPLAYER" : "", 160, 80 + 27.f * float(i), 1, 0);
+        wrf(slotAt(menu, i) + 56, 0.8f);
+    }
+    wr8(menu + 0x3BA4, 3);
+    wr8(menu + 0x24, 3);
+    // the game's screens come back to its second row, OPTIONS
+    const int item = int(s8(rd8(menu + 0x23)));
+    select(c, menu, item == 1 && !ours ? 2 : item);
+}
+
+void hle_TitleInput(Ctx& c) {
+    const u32 menu = c.r[3];
+    const int item = int(s8(rd8(menu + 0x23)));
+    if (coopnet::available()) {
+        if (coopnet::active()) wrf(menu + 44, 30);  // (no attract demo while a partner is awaited)
+        if ((rd8(menu + 0x6699) & PadA) && item > 0) {
+            Frame f(c);
+            accept(c, menu, item, false);
+            if (item == 1) turnTo(c, menu, Main, 0);
+            else enter(c, menu, 6, 0);
+            return;
+        }
+    }
+    ORIG(TitleInput)(c);
+}
+
+// OPTIONS' setup (menu object r3): the game's own page, or one of ours
 void hle_OptionsSetup(Ctx& c) {
     const u32 menu = c.r[3];
     const Page p = s_haveNext ? s_next : Options;
@@ -504,23 +562,10 @@ void hle_OptionsSetup(Ctx& c) {
     s_stale = true;
     ORIG(OptionsSetup)(c);
     s_typing = p == JoinCode || p == Name;
-    if (!coopnet::available()) return;
+    if (p == Options) return;
     Frame f(c);
-    if (p != Options) {
-        if (s_typing) startEdit(p);
-        sync(c, menu, p, true);
-        return;
-    }
-    constexpr float kRow = 34;  // from one row to the next, in the menu's 640x480
-    setSlot(c, menu, 6, kRowText, textNode(5), "MULTIPLAYER", 0, kRow, 1);
-    setIcon(c, menu, 6, textNode(5) + 1, kRow);
-    setSlot(c, menu, 7, kBackText, textNode(kBackLine), "", 0, kRow, 1);
-    color(slotAt(menu, 7), 0xFF, 0xFF, 0xFF);
-    setIcon(c, menu, 7, textNode(kBackLine) + 1, kRow);
-    title(c, menu, 8, "");
-    wr8(menu + 0x3BA4, 9);
-    wr8(menu + 0x24, 8);
-    select(c, menu, int(s8(rd8(menu + 0x23))));
+    if (s_typing) startEdit(p);
+    sync(c, menu, p, true);
 }
 
 // OPTIONS' input, each frame while it is the screen (menu object r3; what was pressed at +0x6699, 0 in transitions)
@@ -528,31 +573,8 @@ void hle_OptionsInput(Ctx& c) {
     const u32 menu = c.r[3];
     const Page p = page();
     const u8 pressed = u8(rd8(menu + 0x6699));
-    const int item = int(s8(rd8(menu + 0x23)));
-    if (!coopnet::available()) {
-        ORIG(OptionsInput)(c);
-        return;
-    }
     if (p == Options) {
-        const bool back = (pressed & PadB) || ((pressed & PadA) && item == 7);
-        if (!back && !((pressed & PadA) && item == 6)) {
-            ORIG(OptionsInput)(c);
-            return;
-        }
-        Frame f(c);
-        if (!back) {
-            accept(c, menu, item);
-            turnTo(c, menu, Main, 0);
-            return;
-        }
-        // BACK as the game does it, from its new row: a changed progress block is saved on the way to the title
-        refuse(c, menu, 7);
-        const u32 progress = GA(0x7FE1C4A0u);
-        if (rd8(progress) && rd8(GA(0x800962F0u))) {
-            c.r[3] = progress;
-            dispatch(c, GA(0x7FD57658u));
-        }
-        enter(c, menu, 4, 1);
+        ORIG(OptionsInput)(c);
         return;
     }
     if (rd8(menu) != 0x26) return;  // (on the way to another screen)
@@ -568,7 +590,7 @@ void hle_OptionsInput(Ctx& c) {
     const int at = int(s8(rd8(menu + 0x23)));
     if (pressed & PadB) {
         refuse(c, menu, int(s_items.size()) - 1);
-        turnTo(c, menu, p == Main ? Options : Main, p == Main ? 6 : 2);
+        goBack(c, menu, p);
     } else if ((pressed & PadA) && at >= 0 && size_t(at) < s_items.size()) {
         choose(c, menu, p, at);
     }

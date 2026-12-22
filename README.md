@@ -156,10 +156,11 @@ version is out and opens its page; install the new APK over the old one.
   controller: cross = A, circle = B, square = X, triangle = Y). Keyboard: WASD or arrows steer, Space = A (fire),
   Left Shift = B, E = X, Q = Y, R = Z, 1/2 = L/R, 3/4 = L/R half pressed, Enter = Start, IJKL = C-stick,
   TFGH = D-pad.
-- **Online co-op** (the game's own Options > MULTIPLAYER, F1 or the launcher): fly Rogue Leader's missions with a friend, each
-  on your own screen, in your own craft. One of you presses **Host a game** and gives the other the
-  six-character code; the other types it under **Join with a code** (or picks your game under Open
-  games, if you switched on "Show in open games"). Then both start the game and choose a pilot. The
+- **Online co-op** (MULTIPLAYER on the title screen, between START and OPTIONS): fly Rogue Leader's
+  missions with a friend, each on your own screen, in your own craft. One of you picks **Host a game**:
+  with **Open game** off only a friend with your six-character code can join, with it on anyone can
+  find your game under **Open games**. The other picks **Join with a code** and types it, or chooses
+  your game from the list. Then both go back, press START and choose a pilot. The
   host picks the missions as always, and the partner comes along: through the hangar, where each picks
   a craft, and into the mission, which begins once both are there. Kills, damage, triggers and the
   objectives count for both; holding B skips a cutscene for both, pausing pauses both, a player with no

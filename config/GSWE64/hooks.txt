@@ -111,7 +111,9 @@ hle     HeightTerrainTiles
 hle     MissionResults
 # Medal progress: the medals' requirements, kept when the front end loads them
 hle     FrontEndInit
-# Online co-op: MULTIPLAYER on the OPTIONS screen, and its own screens there (coop_menu.cpp)
+# Online co-op: MULTIPLAYER on the title screen, and its own screens (OPTIONS' picture) (coop_menu.cpp)
+hle     TitleSetup
+hle     TitleInput
 hle     OptionsSetup
 hle     OptionsInput
 # The game's own dither (a screen-space texture sized for 640x480): a coarse grid at higher resolutions

@@ -220,9 +220,9 @@ bool padTest() {
 }
 
 // GAME (start / reset, the disc, updates, Discord, Buy Me a Coffee in the launcher, quit) has its own tab since 2026-11-25 (issue #53;
-// it was the top of DISPLAY): R2_MENU_SECTION numbers moved up by one from DISPLAY on, and again with MULTIPLAYER.
-enum Section { Game, Multiplayer, Display, Gameplay, Audio, Controls, Cheats, Achievements, Mods, SectionCount };
-const char* const kSectionNames[SectionCount] = {"GAME", "MULTIPLAYER", "DISPLAY", "GAMEPLAY", "AUDIO", "CONTROLS", "CHEATS", "ACHIEVEMENTS", "MODS"};
+// it was the top of DISPLAY): R2_MENU_SECTION numbers moved up by one from DISPLAY on.
+enum Section { Game, Display, Gameplay, Audio, Controls, Cheats, Achievements, Mods, SectionCount };
+const char* const kSectionNames[SectionCount] = {"GAME", "DISPLAY", "GAMEPLAY", "AUDIO", "CONTROLS", "CHEATS", "ACHIEVEMENTS", "MODS"};
 int s_section = 0;
 int s_rowSel[SectionCount] = {};    // each page's selected row
 int s_rowCount[SectionCount] = {};  // the rows each page had when it was last drawn
@@ -1712,79 +1712,6 @@ void phoneCode(const ra::PhoneLogin& ph) {
 }
 #endif
 
-// Online co-op (coop.cpp, coop_net.cpp): host a game or join one; the host then chooses the missions in the game
-std::string s_coopCode;  // typed
-bool s_confirmLeave = false, s_coopBadCode = false;
-void coopOpen(bool host, const std::string& code) {
-    coop::open(host, code);
-    s_confirmLeave = false;
-}
-void pageMultiplayer(settings::Settings& s) {
-    heading("ONLINE CO-OP");
-    if (!coopnet::available()) {
-        infoRow("Online co-op", "Not in this build", "This build of Red Two was made without online play.", kDim);
-        return;
-    }
-    if (coopnet::active()) {
-        const std::string status = coopnet::status(), code = coopnet::code();
-        infoRow("Status", status, coopnet::hosting() ? "Fly Rogue Leader's missions together: once your partner is here, choose a mission in the game as always "
-                                                       "and they come along. Each of you picks a craft and flies on their own screen."
-                                                     : "Once you are linked, start the game and choose your pilot: the host chooses the missions, and you come "
-                                                       "along. Each of you picks a craft and flies on their own screen.",
-                coopnet::failed() ? kAmber : coopnet::linked() ? kGold : kText);
-        if (coopnet::hosting() && !code.empty()) {
-            if (buttonRow("Your code", code.c_str(), "Your partner types this under Join with a code in their Red Two. Press to copy it.", kAmber))
-                ImGui::SetClipboardText(code.c_str());
-        }
-        if (coopnet::linked()) {
-            const std::string name = coop::partnerName();
-            if (!name.empty()) infoRow("Partner", name, "Who flies with you.");
-            if (const int ms = coopnet::roundTripMs(); ms >= 0)
-                infoRow("Round trip", std::to_string(ms) + " ms", "How long a message to your partner's game and back takes.");
-        }
-        if (confirmRow(coopnet::hosting() ? "Close the game" : "Leave the game", "LEAVE", "PRESS AGAIN: LEAVE", s_confirmLeave,
-                       "Ends online co-op. A mission you are flying goes on alone."))
-            coopnet::close();
-        return;
-    }
-    if (textRow("Your name", s.coopName, false, "What your partner sees (up to 16 letters).")) {
-        std::string name;
-        for (const char ch : s.coopName)
-            if (u8(ch) >= 0x20 && u8(ch) < 0x7F && name.size() < 16) name += ch;
-        s.coopName = name.empty() ? "Pilot" : name;
-        s_changed = true;
-    }
-    if (buttonRow("Host a game", "HOST", "Open a game for one partner: you get a code for them, and choose the missions you fly together.", kAmber))
-        coopOpen(true, "");
-    if (toggleRow("Show in open games", s.coopListed, "Your game appears by your name in everyone's list of open games, for anyone to join. Off: only with your code."))
-        s_changed = true;
-    if (textRow("Join with a code", s_coopCode, false, "The six letters and digits your partner's Red Two shows them.")) {
-        const std::string code = coopnet::cleanCode(s_coopCode);
-        s_coopBadCode = code.empty() && !s_coopCode.empty();
-        if (!code.empty()) coopOpen(false, code);
-        s_coopCode.clear();
-    }
-    if (s_coopBadCode) infoRow("Code", "That is not a code: it has six letters and digits", "Check it with your partner and type it again.", kAmber);
-    if (toggleRow("Direct connection", s.coopDirect,
-                  "On: the two games connect straight to each other where they can, which is faster; your partner's computer then learns your "
-                  "internet address, and yours theirs. Off: everything goes through a relay and neither sees the other's address. A direct "
-                  "connection needs it on for both."))
-        s_changed = true;
-    heading("OPEN GAMES");
-    const std::vector<coopnet::Room> rooms = coopnet::rooms();
-    if (rooms.empty()) infoRow("Open games", "None right now", "Games other players show to everyone. Host one yourself, or join a friend's with their code.", kDim);
-    int n = 0;
-    for (const coopnet::Room& r : rooms) {
-        ImGui::PushID(n++);
-        const bool full = r.players >= r.max;
-        static std::string help;
-        help = !r.same ? "Another version of Red Two: both need the same one." : full ? "This game has its two players." : r.about.empty() ? "Join this game." : r.about;
-        if (buttonRow(r.name.c_str(), !r.same ? "OTHER VERSION" : full ? "FULL" : "JOIN", help.c_str(), r.same && !full ? kText : kDim) && r.same && !full)
-            coopOpen(false, r.code);
-        ImGui::PopID();
-    }
-}
-
 void pageAchievements(settings::Settings& s) {
     const ra::Status st = ra::status();
     heading("RETROACHIEVEMENTS");
@@ -3200,7 +3127,6 @@ bool drawMenu(settings::Settings& s, float t) {
         s_row = 0;
         switch (s_section) {
         case Game: pageGame(s); break;
-        case Multiplayer: pageMultiplayer(s); break;
         case Display: pageDisplay(s); break;
         case Gameplay: pageGameplay(s); break;
         case Audio: pageAudio(s); break;
@@ -3252,7 +3178,7 @@ bool drawMenu(settings::Settings& s, float t) {
     return true;
 }
 
-// R2_MENU_BIND_TEST=1 (with R2_MENU=1 R2_MENU_SECTION=5, automated runs only: their bindings
+// R2_MENU_BIND_TEST=1 (with R2_MENU=1 R2_MENU_SECTION=4, automated runs only: their bindings
 // live in build/test_cache): rebinds A and STICK UP on the keyboard through synthetic key
 // presses, logs the results, then resets the keyboard profile.
 void pushKey(SDL_Scancode sc) {
@@ -3267,7 +3193,7 @@ void pushKey(SDL_Scancode sc) {
         SDL_PushEvent(&e);
     }
 }
-// R2_MENU_TEXT_TEST=1 (with R2_MENU=1 R2_MENU_SECTION=7 R2_MENU_ROW=1 and R2_INPUT set): types
+// R2_MENU_TEXT_TEST=1 (with R2_MENU=1 R2_MENU_SECTION=6 R2_MENU_ROW=1 and R2_INPUT set): types
 // into the achievements page's user name row through synthetic key and text events
 void pushText(const char* text) {
     SDL_Event e{};
