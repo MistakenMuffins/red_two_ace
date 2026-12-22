@@ -773,7 +773,10 @@ static u32 s_queueLimitGame[2] = {}, s_queuePeak[2] = {};
 // shows more tiles. TerrainSetup allocates records (return address 0x7FD893F8) and positions
 // (0x7FD89410) by the limit and reads it again for the second and third array after that: both
 // get kTileRecordsScale times the room and the limit goes up with them, back when the records are
-// freed. They take the slots of the heightmap terrain's tables: a mission has one terrain or the other.
+// freed. The records take a slot of the heightmap terrain's tables: a mission has one terrain or the other. The
+// places (each tile's light vector) are a vertex array the graphics chip reads, whose addresses end with the
+// memory it can reach: in the port arena it never found them, and the far tiles were lit by whatever array it
+// had last ("blocky fog", issue #112). They go to the heap extension.
 #define kTileLimit GA(0x7FDF5A94u)
 constexpr u32 kTileRecordsRet = 0x7FD893F8u, kTilePlacesRet = 0x7FD89410u;  // (USA addresses)
 constexpr u32 kTileRecordsScale = 4;
@@ -796,13 +799,17 @@ struct PortTable {
     u32 lrUsa;             // HeapAlloc's return address in the table's setup (USA; regionAddr)
     u32 offset, room;      // the slot in the port arena (data at kPortArena + offset)
     u32 block = 0, size = 0;  // the game's own (original-size) block, the enlarged size
+    u32 at = 0;               // where it is, if not in its slot (the terrain tile places)
+    u32 data() const { return at ? at : kPortArena + offset; }
 };
+static u32 heapExtAlloc(u32 size);
+static void heapExtFree(u32 p);
 static PortTable s_portTables[] = {
     {"terrain span array", 0x7FD893E8u, 0x00100, 0x03F00},   // TerrainSetup (the Death Star; 2272 bytes at 8x)
     {"heightmap terrain rows", 0x7FD8A3C8u, 0x04100, 0x3BF00},  // HeightTerrainSetup (~95 KB in Yavin, 183 KB in Hoth)
     {"heightmap visible-tile list", kTileListRet, 0x40100, kTileListBytes * kTileListScale},  // HeightTerrainLists
     {"terrain tile records", kTileRecordsRet, 0x04100, 0x1DF00},   // TerrainSetup: 12 bytes a record ...
-    {"terrain tile places", kTilePlacesRet, 0x22100, 0x5A000},     // ... and 36
+    {"terrain tile places", kTilePlacesRet, 0x22100, 0x5A000},     // ... and 36 (in the heap extension)
     {"tile queue pieces", kPiecesRet, 0x7C200, 0x80000},           // 0x7FC14850 (518,400 bytes in Endurance)
     {"tile queue places", kPlacesRet, 0xFC300, 0x60000},           // (389,120)
 };
@@ -811,7 +818,7 @@ static_assert(0x40100 + kTileListBytes * kTileListScale <= kPortScratch - kPortA
 
 void hle_HeapAlloc(Ctx& c) {
     const u32 lr = c.lr;
-    u32 original = 0, enlarged = 0;
+    u32 original = 0, enlarged = 0, placesAt = 0;
     if (lr == GA(0x7FD893E8u)) [[unlikely]] {
         original = c.r[3], enlarged = c.r[3] * kSpanRowsScale;
         logf("wide", "terrain span array: room for %u rows instead of %u", enlarged / 4, original / 4);
@@ -835,6 +842,7 @@ void hle_HeapAlloc(Ctx& c) {
         const u32 each = places ? 36 : 12, limit = c.r[3] / each;
         u32 scale = std::min({kTileRecordsScale, 0x7FFFu / limit, 0x1DF00u / (limit * 12), 0x5A000u / (limit * 36)});
         if (s_portTables[1].block || s_portTables[2].block || (places && !s_portTables[3].block)) scale = 1;
+        if (places && scale > 1 && limit == u32(rd16(kTileLimit)) && !(placesAt = heapExtAlloc(c.r[3] * scale))) scale = 1;
         if (scale > 1 && limit == u32(rd16(kTileLimit))) {
             original = c.r[3], enlarged = c.r[3] * scale;
             if (places) {
@@ -861,9 +869,13 @@ void hle_HeapAlloc(Ctx& c) {
     c.r[3] = original;
     ORIG(HeapAlloc)(c);  // the game's own block, as on hardware
     const u32 block = c.r[3];
-    if (!block) return;  // out of memory: the game's own handling
+    if (!block) {  // out of memory: the game's own handling
+        if (placesAt) heapExtFree(placesAt);
+        return;
+    }
+    t->at = placesAt;
     if (t->block) logf("wide", "%s: the previous one (game block %08X) was never freed", t->name, t->block);
-    const u32 p = kPortArena + t->offset;
+    const u32 p = t->data();
     for (u32 o = 0; o < 0x20; o += 4) wr32(p - 0x20 + o, rd32(block - 0x20 + o));  // its header
     if (flags & 0x100) memset(g_base + p, 0, enlarged);  // HeapAlloc's clear flag
     t->block = block, t->size = enlarged;
@@ -982,14 +994,15 @@ void hle_HeapAllocFrom(Ctx& c) {
 // extension goes back to it.
 void hle_HeapFree(Ctx& c) {
     const u32 p = c.r[3];
-    if (p >= kHeapExtBase && p < kHeapExtEnd) [[unlikely]] {
-        heapExtFree(p);
-        return;
-    }
-    if (p >= kPortArena && p < kPortArena + kPortArenaSize) [[unlikely]] {
+    const bool ext = p >= kHeapExtBase && p < kHeapExtEnd;
+    if (ext || (p >= kPortArena && p < kPortArena + kPortArenaSize)) [[unlikely]] {
         PortTable* t = nullptr;
         for (auto& e : s_portTables)
-            if (p == kPortArena + e.offset) t = &e;
+            if (e.block && p == e.data()) t = &e;  // (two tables share a slot: the one in use)
+        if (ext) {
+            heapExtFree(p);
+            if (!t || !t->block) return;
+        }
         if (!t || !t->block) {
             logf("wide", "HeapFree of %08X in the port arena: not a block of it (ignored)", p);
             return;
@@ -1000,7 +1013,7 @@ void hle_HeapFree(Ctx& c) {
             s_tileLimitGame = 0;
         }
         c.r[3] = t->block;
-        t->block = 0, t->size = 0;
+        t->block = 0, t->size = 0, t->at = 0;
     }
     ORIG(HeapFree)(c);
 }
@@ -1989,7 +2002,7 @@ namespace rt {
 void hleSaveState(state::Writer& w) {
     w.section("HLE ");
     w.vec(s_weapons);
-    for (const auto& t : s_portTables) w.pod(t.block), w.pod(t.size);  // (their data: memory.cpp)
+    for (const auto& t : s_portTables) w.pod(t.block), w.pod(t.size), w.pod(t.at);  // (their data: memory.cpp)
     w.pod(s_tileListRecords), w.pod(s_heightRowsExtra), w.pod(s_tileLimitGame), w.pod(s_queueLimitGame);
     // the heap extension's blocks (their data: memory.cpp, with MEM1)
     std::vector<ExtCell> cells;
@@ -2004,7 +2017,7 @@ void hleSaveState(state::Writer& w) {
 void hleLoadState(state::Reader& r) {
     r.section("HLE ");
     r.vec(s_weapons);
-    for (auto& t : s_portTables) r.pod(t.block), r.pod(t.size);
+    for (auto& t : s_portTables) r.pod(t.block), r.pod(t.size), r.pod(t.at);
     r.pod(s_tileListRecords), r.pod(s_heightRowsExtra), r.pod(s_tileLimitGame), r.pod(s_queueLimitGame);
     s_tilePeak = s_queuePeak[0] = s_queuePeak[1] = 0;
     std::vector<ExtCell> cells;
