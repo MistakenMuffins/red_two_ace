@@ -55,6 +55,16 @@ hle     CardCheckSlot
 hle     LoseLife
 # Retry mission (the menu): this attempt's start point back when mission mode starts again
 hle     MissionStart
+hle     StatsTick
+hle     PlayerCreate
+hle     CraftManagerClose
+hle     CraftSetup
+hle     CraftDraw
+hle     HudCraftSymbols
+hle     HudCraftSymbolsDrop
+hle     StatsObjectDestroyed
+hle     ObjectDamage
+hle     LevelObjectSpawn
 hle     CraftDestroy
 hle     WeaponInit
 hle     WeaponUpdate

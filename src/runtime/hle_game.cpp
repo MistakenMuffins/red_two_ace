@@ -1,5 +1,6 @@
 // Game-side hooks (hooks.txt) for the port's options: frame rate, skips, cheats (settings.h).
 #include "table.h"
+#include "coop.h"
 #include "runtime.h"
 #include "discord.h"
 #include "gyro.h"
@@ -378,6 +379,7 @@ void hle_GameFrameDelta(Ctx& c) {
     } else {
         setAudioSpeed(1.0, moviePaused());  // (a paused documentary: silent)
     }
+    coop::frame(c, cinematic);
     keepHealth();
     keepAmmo();
     // R2_MISSION_WIN=<seconds>[:<n>[:<r>]] (tests: a mission's end without flying it, e.g. Strike at
@@ -1808,6 +1810,7 @@ void hle_MissionMedal(Ctx& c) {
 // (0x7FDEFE14) is spared.
 void hle_CraftDestroy(Ctx& c) {
     if (settings::get().invincible && c.r[3] == rd32(GA(0x7FDEFE14u))) return;
+    if (coop::isPartner(c.r[3])) return;
     ORIG(CraftDestroy)(c);
 }
 
