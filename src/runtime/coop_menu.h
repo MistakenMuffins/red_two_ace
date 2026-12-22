@@ -1,4 +1,4 @@
-// Online co-op in the game's own menus (coop_menu.cpp): Options > MULTIPLAYER.
+// Online co-op in the game's own menus (coop_menu.cpp): MULTIPLAYER on the title screen.
 #pragma once
 
 namespace rt::coopmenu {

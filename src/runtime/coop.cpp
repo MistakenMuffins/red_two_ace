@@ -1,4 +1,4 @@
-// Online co-op: two players fly the same mission, each on their own Red Two (the menu's MULTIPLAYER tab; the link is
+// Online co-op: two players fly the same mission, each on their own Red Two (MULTIPLAYER on the title screen, coop_menu.cpp; the link is
 // coop_net.cpp's). Modeled on Rebel Strike's co-op, which is these missions with two craft.
 //
 // Both games play the whole mission. Each player's craft, camera, lives and results are their own game's; the partner
