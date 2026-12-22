@@ -77,6 +77,9 @@ void set(const std::string& key, const std::string& value) {
     else if (key == "background_audio") s.backgroundAudio = parseBool(value);
     else if (key == "check_updates") s.checkUpdates = parseBool(value);
     else if (key == "discord_presence") s.discordPresence = parseBool(value);
+    else if (key == "coop_name") s.coopName = value.empty() ? "Pilot" : value.substr(0, 16);
+    else if (key == "coop_listed") s.coopListed = parseBool(value);
+    else if (key == "coop_direct") s.coopDirect = parseBool(value);
     else if (key == "speakers") {
         for (int i = 0; i < int(Speakers::Count); i++)
             if (value == speakersName(Speakers(i))) s.speakers = Speakers(i);
@@ -296,6 +299,10 @@ bool save() {
     fprintf(f, "check_updates=%d\n", s.checkUpdates);
     fprintf(f, "# Discord Rich Presence: your Discord profile shows the mission (through the Discord app on this PC)\n");
     fprintf(f, "discord_presence=%d\n", s.discordPresence);
+    fprintf(f, "# online co-op: your name, your game in the list of open ones, a direct connection allowed\n");
+    fprintf(f, "coop_name=%s\n", s.coopName.c_str());
+    fprintf(f, "coop_listed=%d\n", s.coopListed);
+    fprintf(f, "coop_direct=%d\n", s.coopDirect);
     fprintf(f, "# auto (the system's speaker setup), stereo (Pro Logic II matrix-encoded), 5.1 or 7.1\n");
     fprintf(f, "speakers=%s\n", speakersName(s.speakers));
     fprintf(f, "# the European and Japanese discs' text: disc (its own), english, british, french, german, italian, spanish, japanese\n");

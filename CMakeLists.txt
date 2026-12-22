@@ -56,6 +56,10 @@ set(R2_DOL "${_r2_dol_default}" CACHE FILEPATH "main.dol or disc image of Star W
 # (config/<ID>/addrmap.txt translates the USA addresses the port uses; tools/region_match.py).
 # Empty: not built in (that disc is then refused with a message).
 set(R2_REGIONS_OTHER GSWP64 GSWF64 GSWD64 GSWI64 GSWS64 GSWJ13)
+option(R2_USA_ONLY "build in only the USA release (quicker, for work on the runtime)" OFF)
+if(R2_USA_ONLY)
+    set(R2_REGIONS_OTHER "")
+endif()
 foreach(_id ${R2_REGIONS_OTHER})
     set(_r2_def "")
     foreach(_c orig/${_id}/sys/main.dol orig/${_id}.iso orig/${_id}.rvz)
@@ -295,7 +299,10 @@ set(R2_RUNTIME_SOURCES
     src/runtime/cpu_speed.cpp
     src/runtime/discord.cpp
     src/runtime/save_sync.cpp
-    src/runtime/recomp_saves_client.cpp)
+    src/runtime/recomp_saves_client.cpp
+    src/runtime/coop.cpp
+    src/runtime/coop_net.cpp
+    src/runtime/netrelay.cpp)
 if(ANDROID)
     add_library(red_two SHARED ${R2_RUNTIME_SOURCES})
     set_target_properties(red_two PROPERTIES OUTPUT_NAME main)  # libmain.so, what SDLActivity loads
@@ -345,6 +352,37 @@ target_compile_definitions(red_two PRIVATE ${R2_DEFS})
 target_compile_options(red_two PRIVATE ${_r2_arch} ${_r2_fp})
 target_link_libraries(red_two PRIVATE r2game aurora::core aurora::gx aurora::vi aurora::pad xxHash::xxhash zstd::libzstd
     rcheevos qrcodegen PNG::PNG nlohmann_json::nlohmann_json)
+# Online co-op's transport (netrelay.cpp): libdatachannel over Mbed TLS, built once by
+# tools/build_netdeps.ps1 (Windows) / tools/build_netdeps.sh. Not there: the build has no online co-op.
+if(WIN32)
+    set(_r2_netdeps_default "${CMAKE_SOURCE_DIR}/build/netdeps-win")
+elseif(ANDROID)
+    set(_r2_netdeps_default "${CMAKE_SOURCE_DIR}/build/netdeps-android")
+elseif(APPLE)
+    set(_r2_netdeps_default "${CMAKE_SOURCE_DIR}/build/netdeps-macos")
+else()
+    set(_r2_netdeps_default "${CMAKE_SOURCE_DIR}/build/netdeps-linux")
+endif()
+set(R2_NETDEPS "${_r2_netdeps_default}" CACHE PATH "online co-op's libraries (tools/build_netdeps.*)")
+if(EXISTS "${R2_NETDEPS}/include/rtc/rtc.hpp")
+    set_source_files_properties(src/runtime/netrelay.cpp PROPERTIES
+        COMPILE_DEFINITIONS "NET_WEBRTC;RTC_STATIC" INCLUDE_DIRECTORIES "${R2_NETDEPS}/include")
+    set(_r2_net_libs "")
+    foreach(_l datachannel juice usrsctp mbedtls mbedx509 mbedcrypto)
+        if(WIN32)
+            list(APPEND _r2_net_libs "${R2_NETDEPS}/lib/${_l}.lib")
+        else()
+            list(APPEND _r2_net_libs "${R2_NETDEPS}/lib/lib${_l}.a")
+        endif()
+    endforeach()
+    target_link_libraries(red_two PRIVATE ${_r2_net_libs})
+    if(WIN32)
+        target_link_libraries(red_two PRIVATE bcrypt crypt32)
+    endif()
+    message(STATUS "Online co-op: ${R2_NETDEPS}")
+else()
+    message(STATUS "Online co-op: left out (no ${R2_NETDEPS}: tools/build_netdeps.ps1 / .sh)")
+endif()
 if(WIN32)
     target_link_libraries(red_two PRIVATE winmm dbghelp winhttp ws2_32 iphlpapi ZLIB::ZLIB)
 elseif(ANDROID)

@@ -59,6 +59,7 @@ static long gettid() {  // (macOS has no gettid: the thread's system-wide id)
 #include <string>
 #include <vector>
 
+#include "coop_net.h"
 #include "gfx/gx_bridge.h"
 #include "hw/gx_fifo.h"
 #include "mods.h"
@@ -203,6 +204,7 @@ void fatal(const char* fmt, ...) {
 // Ends the process at once. ExitProcess runs DLL teardown (Dawn/D3D12, SDL) while other host
 // threads may hold locks, which can leave a dead, unclosable window behind.
 void quit(int code) {
+    rt::coopnet::close();  // (tells the partner)
     fflush(stdout);
     rt::cpuspeed::restore(false);  // (SteamOS: the CPU governor found at start)
     fflush(stderr);

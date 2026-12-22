@@ -53,5 +53,22 @@ for name, d in entries:
 if (build / "dxcompiler.dll").is_file():
     t = (root / "tools" / "licenses" / "dxc.txt").read_text(encoding="utf-8").strip()
     parts.append(f"{'=' * 78}\nDirectXShaderCompiler\n{'=' * 78}\n{t}")
+# Online co-op's libraries (tools/build_netdeps.*), if this build has them
+cache = build / "CMakeCache.txt"
+net = None
+if cache.is_file():
+    for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("R2_NETDEPS:"):
+            net = pathlib.Path(line.split("=", 1)[1])
+if net and (net / "include" / "rtc" / "rtc.hpp").is_file():
+    for name, f, where in (
+        ("libdatachannel 0.24.9 (MPL-2.0)", "libdatachannel-LICENSE.txt", "github.com/paullouisageneau/libdatachannel, tag v0.24.9"),
+        ("libjuice (MPL-2.0)", "libjuice-LICENSE.txt", "github.com/paullouisageneau/libjuice, commit 9924b454"),
+        ("usrsctp", "usrsctp-LICENSE.md", "github.com/paullouisageneau/usrsctp, commit 6a768c46"),
+        ("plog", "plog-LICENSE.txt", "github.com/SergiusTheBest/plog, commit 94899e0b"),
+        ("Mbed TLS 3.6.8 (Apache-2.0)", "mbedtls-LICENSE.txt", "github.com/Mbed-TLS/mbedtls, release 3.6.8"),
+    ):
+        t = (net / "licenses" / f).read_text(encoding="utf-8", errors="replace").strip()
+        parts.append(f"{'=' * 78}\n{name}\nSource: {where}; built and changed as in Red Two's tools/build_netdeps.*\n{'=' * 78}\n{t}")
 out.write_text("\n\n".join(parts) + "\n", encoding="utf-8", newline="\n")
 print(f"{out}: {len(entries)} components")
