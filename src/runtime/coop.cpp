@@ -1098,6 +1098,7 @@ Overlay overlay() {
         if (const std::string code = coopnet::code(); host() && !code.empty()) o.line = "CO-OP GAME OPEN: CODE " + code;
     } else if (menus) {
         o.line = host()     ? o.name + " FLIES WITH YOU: CHOOSE A MISSION"
+                 : (s_p.flags & Flying) && !s_next.have ? o.name + " IS IN A MISSION: YOU FLY THE NEXT ONE WITH THEM"
                  : s_pilot ? o.name + " CHOOSES THE MISSION"
                            : "CHOOSE YOUR PILOT, THEN " + o.name + " CHOOSES THE MISSION";
     }

@@ -1278,7 +1278,8 @@ void pageGame(settings::Settings& s) {
         }
     } else {
         // (only while a mission is flown: hle_game.cpp retryFrame)
-        if (mission::retryAvailable() &&
+        // (in co-op the host's: it starts over for both)
+        if (mission::retryAvailable() && (!coopnet::linked() || coopnet::hosting()) &&
             confirmRow("Retry mission", "RETRY", "PRESS AGAIN: RETRY", s_confirmRetry,
                        "Start this mission over, as the game's REPLAY MISSION does after a failure: with 3 lives, from the "
                        "same start, nothing recorded for this attempt.")) {
