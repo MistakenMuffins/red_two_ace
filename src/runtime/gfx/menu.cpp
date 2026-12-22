@@ -13,6 +13,7 @@
 // corner brackets and scanlines, Star Wars crawl gold for titles, the radar's amber for
 // highlights, Bahnschrift (Windows' DIN-style face) for type.
 #include "../coop.h"
+#include "../coop_menu.h"
 #include "../coop_net.h"
 #include "gx_bridge.h"
 
@@ -1714,15 +1715,8 @@ void phoneCode(const ra::PhoneLogin& ph) {
 // Online co-op (coop.cpp, coop_net.cpp): host a game or join one; the host then chooses the missions in the game
 std::string s_coopCode;  // typed
 bool s_confirmLeave = false, s_coopBadCode = false;
-void coopOpen(settings::Settings& s, bool host, const std::string& code) {
-    coopnet::Link link;
-    link.host = host;
-    link.code = code;
-    link.direct = s.coopDirect;
-    link.listed = host && s.coopListed;
-    link.name = s.coopName;
-    link.about = "Choosing a mission";
-    coopnet::open(link);
+void coopOpen(bool host, const std::string& code) {
+    coop::open(host, code);
     s_confirmLeave = false;
 }
 void pageMultiplayer(settings::Settings& s) {
@@ -1761,13 +1755,13 @@ void pageMultiplayer(settings::Settings& s) {
         s_changed = true;
     }
     if (buttonRow("Host a game", "HOST", "Open a game for one partner: you get a code for them, and choose the missions you fly together.", kAmber))
-        coopOpen(s, true, "");
+        coopOpen(true, "");
     if (toggleRow("Show in open games", s.coopListed, "Your game appears by your name in everyone's list of open games, for anyone to join. Off: only with your code."))
         s_changed = true;
     if (textRow("Join with a code", s_coopCode, false, "The six letters and digits your partner's Red Two shows them.")) {
         const std::string code = coopnet::cleanCode(s_coopCode);
         s_coopBadCode = code.empty() && !s_coopCode.empty();
-        if (!code.empty()) coopOpen(s, false, code);
+        if (!code.empty()) coopOpen(false, code);
         s_coopCode.clear();
     }
     if (s_coopBadCode) infoRow("Code", "That is not a code: it has six letters and digits", "Check it with your partner and type it again.", kAmber);
@@ -1786,7 +1780,7 @@ void pageMultiplayer(settings::Settings& s) {
         static std::string help;
         help = !r.same ? "Another version of Red Two: both need the same one." : full ? "This game has its two players." : r.about.empty() ? "Join this game." : r.about;
         if (buttonRow(r.name.c_str(), !r.same ? "OTHER VERSION" : full ? "FULL" : "JOIN", help.c_str(), r.same && !full ? kText : kDim) && r.same && !full)
-            coopOpen(s, false, r.code);
+            coopOpen(false, r.code);
         ImGui::PopID();
     }
 }
@@ -3744,6 +3738,7 @@ void menuEvent(const void* p) {
         viSetRateHz(frameRateHz());
     }
     if (rebindingNow()) return;  // rebinding takes these
+    if (e.type == SDL_EVENT_KEY_DOWN && !s_open && !s_launcher) coopmenu::key(p);
     if (s_launcher) {  // no opening or closing: Esc (and Android's back) only leaves the folder browser / the disc page
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && (e.key.key == SDLK_ESCAPE || e.key.key == SDLK_AC_BACK) &&
             !s_textEditing)
@@ -4193,7 +4188,7 @@ void menuDraw() {
                 shadowText(px, ImVec2((W - textWidth(s_fontGame, px, txt.c_str(), 1.f * ui)) * 0.5f, y), col, txt.c_str(), 1.f * ui, 1.f);
             };
             if (!o.center.empty()) centered(38.f * ui, H * 0.3f, kGold, o.center);
-            if (!o.line.empty()) centered(26.f * ui, 22.f * ui, kGold, o.line);
+            if (!o.line.empty() && !coopmenu::shown()) centered(26.f * ui, 22.f * ui, kGold, o.line);
             if (o.placed) {
                 const float a = displayAspect() > 0.f ? displayAspect() : W / H;
                 const float fw = std::min(W, H * a), fh = std::min(H, W / a), px = 24.f * ui;

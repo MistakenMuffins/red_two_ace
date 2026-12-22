@@ -20,6 +20,7 @@ void boltFired(Ctx& c);
 void torpedoFired(Ctx& c);
 bool areaTriggers(Ctx& c, void (*original)(Ctx&));  // true: done for both players
 
+void open(bool host, const std::string& code);  // host a game or join one, with the player's settings (coop_menu.cpp)
 void note(const std::string& text);  // a few seconds on the screen
 struct Overlay {
     std::string center;     // in the middle of the screen

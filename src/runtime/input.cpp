@@ -26,6 +26,7 @@
 #include <thread>
 #include <vector>
 
+#include "coop_menu.h"
 #include "gyro.h"
 #include "hw/gx_fifo.h"
 #include "hotkeys.h"
@@ -1343,12 +1344,13 @@ void poll() {
                  st[i].triggerRight, (unsigned long long)src);
         }
     }
-    const bool menu = gfx::menuOpen();
+    const bool menuOpen = gfx::menuOpen();
     // After the menu closes, a controller stays idle until its buttons are let go: B (which
     // closes the menu) or A must not reach the game as a press.
     static bool heldFromMenu[PAD_CHANMAX] = {};
     for (int i = 0; i < PAD_CHANMAX; i++) {
         PadState& p = padState(i);
+        const bool menu = menuOpen || (i == 0 && coopmenu::keysHeld());  // (letters, not buttons)
         if (menu) heldFromMenu[i] = true;
         else if (heldFromMenu[i] && (st[i].err != PAD_ERR_NONE || (st[i].button & 0x1F7F) == 0)) heldFromMenu[i] = false;
         const bool idle = menu || heldFromMenu[i];

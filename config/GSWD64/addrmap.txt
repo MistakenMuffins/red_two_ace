@@ -71,7 +71,7 @@
 7FD02CC0 7FD03344 # code 7FD02CC0+0 -> 7FD03344+0 (unique, same); MawShieldPanelHit
 7FD02EC0 7FD03544 # code 7FD02EC0+0 -> 7FD03544+0 (unique, same); MawShieldCollide
 7FD345CC 7FD34CD8 # code 7FD345CC+0 -> 7FD34CD8+0 (unique, same); DitherStrength
-7FD3E418 7FD3EB24 # code 7FD3E418+0 -> 7FD3EB24+0 (unique, same); hle_game.cpp
+7FD3E418 7FD3EB24 # code 7FD3E418+0 -> 7FD3EB24+0 (unique, same); coop_menu.cpp hle_game.cpp
 7FD3E9B8 7FD3F0C4 # code 7FD3E9B8+0 -> 7FD3F0C4+0 (unique, same); hle_game.cpp
 7FD3E9C0 7FD3F0CC # code 7FD3E9C0+0 -> 7FD3F0CC+0 (unique, same); hle_game.cpp
 7FD3E9D4 7FD3F0E0 # code 7FD3E9D4+0 -> 7FD3F0E0+0 (unique, same); hle_game.cpp
@@ -83,7 +83,7 @@
 7FD46244 7FD4672C # code 7FD46244+0 -> 7FD4672C+0 (order-diff, aligned 0.68); GameFrameDelta
 7FD46400 7FD468EC # code 7FD462B4+14C -> 7FD467A0+14C (order-diff, aligned 0.83); hooks.txt nopoll
 7FD4B524 7FD4BA1C # code 7FD4B524+0 -> 7FD4BA1C+0 (unique, same); hle_game.cpp
-7FD5123C 7FD51734 # code 7FD5123C+0 -> 7FD51734+0 (unique, same); hle_game.cpp
+7FD5123C 7FD51734 # code 7FD5123C+0 -> 7FD51734+0 (unique, same); coop_menu.cpp hle_game.cpp
 7FD52054 7FD5254C # code 7FD52054+0 -> 7FD5254C+0 (unique, same); VoiceUpdate
 7FD5223C 7FD52734 # code 7FD5223C+0 -> 7FD52734+0 (unique, same); VoiceStopAll
 7FD522E8 7FD527E0 # code 7FD522E8+0 -> 7FD527E0+0 (unique, same); VoiceStopCategory
@@ -93,20 +93,27 @@
 7FD52C78 7FD53170 # code 7FD52C78+0 -> 7FD53170+0 (order-diff, aligned 0.99); SceneEnd
 7FD56E5C 7FD57354 # code 7FD56E5C+0 -> 7FD57354+0 (unique, same); SceneSeen
 7FD56FD8 7FD574D0 # code 7FD56FD8+0 -> 7FD574D0+0 (unique, same); SceneSkipAllowed
+7FD57658 7FD57B50 # code 7FD57658+0 -> 7FD57B50+0 (unique, same); coop_menu.cpp
 7FD57FF0 7FD584E8 # code 7FD57FF0+0 -> 7FD584E8+0 (unique, same); UpgradeLevel
 7FD588C0 7FD58DB8 # code 7FD588C0+0 -> 7FD58DB8+0 (unique, same); SetUnlockFlag
 7FD58914 7FD58E0C # code 7FD58914+0 -> 7FD58E0C+0 (unique, same); SetCheatFlag
-7FD58DD8 7FD593A4 # code 7FD58DD8+0 -> 7FD593A4+0 (order-diff, aligned 0.90); hle_game.cpp
+7FD58DD8 7FD593A4 # code 7FD58DD8+0 -> 7FD593A4+0 (order-diff, aligned 0.90); coop_menu.cpp hle_game.cpp
 7FD58EF0 7FD594BC # manual: GSWP64's 7FD59484 (the text slot setup), matched uniquely to this build's 7FD594BC; hle_game.cpp
 7FD68C54 7FD69310 # code 7FD68C54+0 -> 7FD69310+0 (order-diff, aligned 0.98); CutsceneVideoDraw
 7FD6910C 7FD697C8 # code 7FD6910C+0 -> 7FD697C8+0 (unique, same); CutsceneLogoDraw
 7FD6942C 7FD69AE8 # code 7FD6942C+0 -> 7FD69AE8+0 (order-diff, aligned 1.00); FrontEndInit
-7FD6AF54 7FD6B618 # code 7FD6AF54+0 -> 7FD6B618+0 (unique, same); hle_game.cpp
+7FD6AF54 7FD6B618 # code 7FD6AF54+0 -> 7FD6B618+0 (unique, same); coop_menu.cpp hle_game.cpp
+7FD6BCF0 7FD6C3B4 # code 7FD6BCF0+0 -> 7FD6C3B4+0 (unique, same); coop_menu.cpp
+7FD6C4A0 7FD6CB64 # code 7FD6C4A0+0 -> 7FD6CB64+0 (order-diff, aligned 0.87); OptionsSetup
+7FD6C86C 7FD6CF94 # code 7FD6C86C+0 -> 7FD6CF94+0 (unique, same); OptionsInput
 7FD712A4 7FD71B90 # code 7FD710A8+1FC -> 7FD71994+1FC (order-diff, aligned 0.98); hle_game.cpp
 7FD71568 7FD71E54 # code 7FD71488+E0 -> 7FD71D74+E0 (order-diff, aligned 0.99); hle_game.cpp
 7FD7648C 7FD76F98 # code 7FD7648C+0 -> 7FD76F98+0 (order-diff, aligned 0.97); LoseLife
 7FD76514 7FD77020 # code 7FD76514+0 -> 7FD77020+0 (unique, same); MissionResults
 7FD765F4 7FD77100 # code 7FD765F4+0 -> 7FD77100+0 (unique, same); MedalRank
+7FD7695C 7FD77468 # code 7FD7695C+0 -> 7FD77468+0 (unique, same); coop_menu.cpp
+7FD77158 7FD77C64 # code 7FD77158+0 -> 7FD77C64+0 (order-diff, aligned 0.96); coop_menu.cpp
+7FD77960 7FD7846C # code 7FD77960+0 -> 7FD7846C+0 (unique, same); coop_menu.cpp
 7FD7F244 7FD7FF68 # code 7FD7F244+0 -> 7FD7FF68+0 (unique, same); PasscodeHash
 7FD8057C 7FD81314 # code 7FD8057C+0 -> 7FD81314+0 (unique, same); coop.cpp
 7FD8300C 7FD83DA4 # code 7FD8300C+0 -> 7FD83DA4+0 (unique, same); MovieUpdate
@@ -130,7 +137,7 @@
 7FDE821A 7FDED21A # data exact (11 of 11 votes); coop.cpp hle_game.cpp
 7FDE822C 7FDED230 # data exact (271 of 271 votes); coop.cpp hle_game.cpp
 7FDE8230 7FDED234 # data exact (128 of 128 votes); coop.cpp hle_game.cpp
-7FDE8254 7FDED258 # data exact (21 of 21 votes); coop.cpp hle_game.cpp menu.cpp
+7FDE8254 7FDED258 # data exact (21 of 21 votes); coop.cpp coop_menu.cpp hle_game.cpp menu.cpp
 7FDE8258 7FDED25C # data exact (26 of 26 votes); coop.cpp hle_game.cpp
 7FDE825C 7FDED260 # data exact (12 of 12 votes); coop.cpp hle_game.cpp
 7FDE8264 7FDED268 # data exact (4 of 4 votes); coop.cpp
@@ -154,7 +161,7 @@
 7FE19510 7FE1E5C0 # data exact (30 of 30 votes); hle_game.cpp
 7FE1C1D8 7FE21288 # data exact (38 of 38 votes); hle_game.cpp
 7FE1C370 7FE21420 # data exact (67 of 67 votes); hle_game.cpp
-7FE1C4A0 7FE21550 # data exact (398 of 398 votes); hle_game.cpp
+7FE1C4A0 7FE21550 # data exact (398 of 398 votes); coop_menu.cpp hle_game.cpp
 80003100 ???????? # function 80003100 not matched; __start
 80006A40 80004980 # code 80006A40+0 -> 80004980+0 (order-diff, aligned 0.96); main
 80006CD0 80004C10 # code 80006CD0+0 -> 80004C10+0 (unique, same); HeapAllocFrom
@@ -214,7 +221,8 @@
 800962E8 80093188 # data exact (36 of 36 votes); hle_game.cpp
 800962EC 8009318C # data exact (42 of 42 votes); hle_game.cpp
 800962EE 8009318E # data exact (14 of 14 votes); coop.cpp
-800962EF 8009318F # data exact (42 of 42 votes); coop.cpp hle_game.cpp
+800962EF 8009318F # data exact (42 of 42 votes); coop.cpp coop_menu.cpp hle_game.cpp
+800962F0 80093190 # data exact (24 of 24 votes); coop_menu.cpp
 80096330 800931D0 # data exact (10 of 10 votes); hle_game.cpp
 800965D4 80093474 # data exact (12 of 12 votes); hw.cpp
 80096C64 80093B3C # data exact (2 of 2 votes); hle_game.cpp
