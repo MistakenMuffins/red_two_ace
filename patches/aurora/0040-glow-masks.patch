@@ -1,0 +1,457 @@
+diff --git a/cmake/aurora_gx.cmake b/cmake/aurora_gx.cmake
+index 89cd5b1..53c927b 100644
+--- a/cmake/aurora_gx.cmake
++++ b/cmake/aurora_gx.cmake
+@@ -26,6 +26,7 @@ add_library(aurora_gx STATIC
+         lib/gx/dl.cpp
+         lib/gx/fifo.cpp
+         lib/gx/gx.cpp
++        lib/gx/glow.cpp
+         lib/gx/texture.cpp
+         lib/gx/pipeline.cpp
+         lib/gx/readback.cpp
+diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
+index d0305f1..c259b62 100644
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -141,6 +141,18 @@ extern "C" {
+ /** Sets whether subsequent draws wait for pipeline compilation. Followed by a u8 boolean. */
+ #define GX_AURORA_SET_DRAWS_BLOCKING 0x0042
+ 
++/**
++ * Glow mask for a texture map (Red Two, patch 0040): the texture bound to that map has a glow
++ * mask registered with AuroraGlowRegisterMask. Draws that sample the map add
++ * texture * mask * color after lighting, before fog (self-lit spots: windows, lights).
++ *
++ * Command format:
++ *   u8  texMapId
++ *   u32 maskId (0 = none)
++ *   f32 r, g, b (color times gain)
++ */
++#define GX_AURORA_SET_GLOW 0x0043
++
+ /**
+  * Asynchronous readback of EFB points.
+  *
+@@ -276,6 +288,15 @@ void AuroraGXSync(void);
+  */
+ void AuroraSetDrawsBlocking(bool blocking);
+ 
++/**
++ * Glow masks (patch 0040): registers the PNG at `path` (UTF-8) as glow mask `id` (not 0). It is
++ * read and uploaded (with mipmaps) the first time a draw uses it. Re-registering an id replaces it.
++ * Bind it to texture maps with GX_AURORA_SET_GLOW.
++ */
++void AuroraGlowRegisterMask(u32 id, const char* path);
++/** Drops every registered glow mask (texture packs reloaded). */
++void AuroraGlowClearMasks(void);
++
+ /**
+  * Sets the actual render viewport in native framebuffer coordinates.
+  * Overrides the automatically scaled values set by the logical GXSetViewport.
+diff --git a/lib/dolphin/gx/GXAurora.cpp b/lib/dolphin/gx/GXAurora.cpp
+index a87f740..f5cb4e3 100644
+--- a/lib/dolphin/gx/GXAurora.cpp
++++ b/lib/dolphin/gx/GXAurora.cpp
+@@ -9,6 +9,8 @@
+ 
+ #include "../../gfx/readback/readback.hpp"
+ #include "../../gx/fifo.hpp"
++#include "../../gx/glow.hpp"
++#include "../../gx/texture.hpp"
+ #include "../../gx/readback.hpp"
+ #include "../../gx/uber.hpp"
+ 
+@@ -97,6 +99,16 @@ void AuroraSetDrawsBlocking(bool blocking) {
+   GX_WRITE_U8(blocking);
+ }
+ 
++void AuroraGlowRegisterMask(u32 id, const char* path) {
++  aurora::gx::glow::register_mask(id, path != nullptr ? std::string(path) : std::string());
++  aurora::gx::texture::invalidate_bindings(); // a draw using that id binds the new mask
++}
++
++void AuroraGlowClearMasks(void) {
++  aurora::gx::glow::clear_masks();
++  aurora::gx::texture::invalidate_bindings();
++}
++
+ void GXSetViewportRender(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {
+   GX_WRITE_AURORA(GX_AURORA_LOAD_VIEWPORT_RENDER);
+   GX_WRITE_F32(left);
+diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
+index 35e625c..477e8de 100644
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -1352,6 +1352,24 @@ void handle_aurora(ByteReader& reader) noexcept {
+       slot.texDataVersion = newTexDataVersion;
+       g_gxState.dirty |= DirtyTextures;
+     }
++  } else if (subCmd == GX_AURORA_SET_GLOW) {
++    // glow mask on a texture map (patch 0040)
++    const auto texMapId = reader.read<u8>();
++    CHECK(texMapId < MaxTextures, "invalid texture map id {}", texMapId);
++    const u32 maskId = reader.read<u32>();
++    const f32 r = reader.read<f32>();
++    const f32 g = reader.read<f32>();
++    const f32 b = reader.read<f32>();
++    auto& glow = g_gxState.glow[texMapId];
++    const bool maskChanged = glow.maskId != maskId;
++    if (maskChanged || glow.r != r || glow.g != g || glow.b != b) {
++      glow.maskId = maskId;
++      glow.r = r;
++      glow.g = g;
++      glow.b = b;
++      // a new mask can change which map glows (pipeline) and the bound mask (textures)
++      g_gxState.dirty |= DirtyUniform | (maskChanged ? DirtyPipeline | DirtyTextures : 0);
++    }
+   } else if (subCmd == GX_AURORA_SET_TEX_IMG_PTR) {
+     const auto texMapId = reader.read<u8>();
+     CHECK(texMapId < MaxTextures, "invalid texture map id {}", texMapId);
+diff --git a/lib/gx/glow.cpp b/lib/gx/glow.cpp
+new file mode 100644
+index 0000000..56cfcc4
+--- /dev/null
++++ b/lib/gx/glow.cpp
+@@ -0,0 +1,127 @@
++#include "glow.hpp"
++
++#include "../gfx/png_io.hpp"
++#include "../internal.hpp"
++
++#include <absl/container/flat_hash_map.h>
++#include <fmt/format.h>
++
++#include <algorithm>
++#include <filesystem>
++#include <mutex>
++#include <vector>
++
++namespace aurora::gx::glow {
++namespace {
++aurora::Module Log("aurora::gx::glow");
++
++struct Mask {
++  std::string path;
++  gfx::TextureHandle handle; // null until loaded
++  bool failed = false;
++};
++
++std::mutex s_mutex;
++absl::flat_hash_map<u32, Mask> s_masks;
++
++// RGBA8 level 0 plus a box-filtered mip chain down to 1x1, levels back to back (the layout
++// new_static_texture_2d takes), so small lit spots don't shimmer far away.
++std::vector<uint8_t> with_mips(const uint8_t* src, u32 w, u32 h, u32& mips) {
++  std::vector<uint8_t> out(src, src + size_t(w) * h * 4);
++  mips = 1;
++  size_t prevOff = 0;
++  u32 pw = w, ph = h;
++  while (pw > 1 || ph > 1) {
++    const u32 nw = std::max(1u, pw / 2), nh = std::max(1u, ph / 2);
++    const size_t off = out.size();
++    out.resize(off + size_t(nw) * nh * 4);
++    for (u32 y = 0; y < nh; ++y) {
++      for (u32 x = 0; x < nw; ++x) {
++        for (u32 c = 0; c < 4; ++c) {
++          u32 sum = 0;
++          for (u32 dy = 0; dy < 2; ++dy) {
++            for (u32 dx = 0; dx < 2; ++dx) {
++              const u32 sx = std::min(pw - 1, x * 2 + dx), sy = std::min(ph - 1, y * 2 + dy);
++              sum += out[prevOff + (size_t(sy) * pw + sx) * 4 + c];
++            }
++          }
++          out[off + (size_t(y) * nw + x) * 4 + c] = static_cast<uint8_t>((sum + 2) / 4);
++        }
++      }
++    }
++    prevOff = off;
++    pw = nw;
++    ph = nh;
++    ++mips;
++  }
++  return out;
++}
++
++void load(u32 id, Mask& mask) {
++  const auto png = gfx::png::load_png_file(std::filesystem::path(
++      std::u8string(reinterpret_cast<const char8_t*>(mask.path.data()), mask.path.size())));
++  if (!png || png->format != wgpu::TextureFormat::RGBA8Unorm || png->width == 0 || png->height == 0 ||
++      png->data.size() < size_t(png->width) * png->height * 4) {
++    Log.warn("glow mask {}: could not read {}", id, mask.path);
++    mask.failed = true;
++    return;
++  }
++  // Alpha marks the lit spots. A mask without any (all 255: painted black and white or in colour)
++  // gets its brightness as alpha, so its black parts stay see-through where the texture is.
++  std::vector<uint8_t> rgba(png->data.data(), png->data.data() + size_t(png->width) * png->height * 4);
++  bool opaque = true;
++  for (size_t i = 3; i < rgba.size() && opaque; i += 4) {
++    opaque = rgba[i] == 255;
++  }
++  if (opaque) {
++    for (size_t i = 0; i < rgba.size(); i += 4) {
++      rgba[i + 3] = std::max({rgba[i], rgba[i + 1], rgba[i + 2]});
++    }
++  }
++  u32 mips = 1;
++  const auto data = with_mips(rgba.data(), png->width, png->height, mips);
++  const auto label = fmt::format("Glow mask {}", id);
++  mask.handle = gfx::new_static_texture_2d(png->width, png->height, mips, GX_TF_RGBA8_PC, {data.data(), data.size()},
++                                           false, label.c_str());
++  if (!mask.handle) {
++    Log.warn("glow mask {}: could not create a {}x{} texture for {}", id, png->width, png->height, mask.path);
++    mask.failed = true;
++    return;
++  }
++  Log.info("glow mask {}: {} ({}x{}, {} mips)", id, mask.path, png->width, png->height, mips);
++}
++} // namespace
++
++void register_mask(u32 id, std::string path) {
++  if (id == 0) {
++    return;
++  }
++  std::lock_guard lk(s_mutex);
++  s_masks[id] = Mask{.path = std::move(path)};
++}
++
++void clear_masks() {
++  std::lock_guard lk(s_mutex);
++  s_masks.clear();
++}
++
++wgpu::TextureView mask_view(u32 id) {
++  if (id == 0) {
++    return {};
++  }
++  std::lock_guard lk(s_mutex);
++  const auto it = s_masks.find(id);
++  if (it == s_masks.end() || it->second.failed) {
++    return {};
++  }
++  if (!it->second.handle) {
++    load(id, it->second);
++    if (!it->second.handle) {
++      return {};
++    }
++  }
++  return it->second.handle->sampleTextureView;
++}
++
++void shutdown() { clear_masks(); }
++} // namespace aurora::gx::glow
+diff --git a/lib/gx/glow.hpp b/lib/gx/glow.hpp
+new file mode 100644
+index 0000000..94fdc83
+--- /dev/null
++++ b/lib/gx/glow.hpp
+@@ -0,0 +1,16 @@
++#pragma once
++// Glow masks (patch 0040): per texture map, a mask texture that makes parts of the texture
++// self-lit (added after lighting, before fog). Masks are registered by id (AuroraGlowRegisterMask)
++// and loaded on the render side the first time a draw binds them.
++
++#include "../gfx/texture.hpp"
++
++#include <string>
++
++namespace aurora::gx::glow {
++void register_mask(u32 id, std::string path);
++void clear_masks();
++// The mask's sampled view, loading it on first use; null when the id is unknown or failed to load.
++wgpu::TextureView mask_view(u32 id);
++void shutdown();
++} // namespace aurora::gx::glow
+diff --git a/lib/gx/gx.cpp b/lib/gx/gx.cpp
+index 2c2c422..f70f6f4 100644
+--- a/lib/gx/gx.cpp
++++ b/lib/gx/gx.cpp
+@@ -11,6 +11,7 @@
+ #include "../gfx/resource_cache.hpp"
+ #include "../gfx/texture.hpp"
+ #include "gx_fmt.hpp"
++#include "glow.hpp"
+ 
+ #include <absl/container/flat_hash_map.h>
+ #include <tracy/Tracy.hpp>
+@@ -468,6 +469,13 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
+     config.shaderConfig.indStages[i] = g_gxState.indStages[i];
+   }
+   config.shaderConfig.numIndStages = g_gxState.numIndStages;
++  // Glow mask (patch 0040): the first texture map a TEV stage samples that has a mask bound
++  for (u8 i = 0; i < g_gxState.numTevStages && config.shaderConfig.glowSlot == 0; ++i) {
++    const auto map = g_gxState.tevStages[i].texMapId;
++    if (map != GX_TEXMAP_NULL && map < MaxTextures && g_gxState.glow[map].maskId != 0) {
++      config.shaderConfig.glowSlot = static_cast<u8>(map + 1);
++    }
++  }
+   for (u8 i = 0; i < MaxColorChannels; ++i) {
+     const auto& cc = g_gxState.colorChannelConfig[i];
+     if (cc.lightingEnabled) {
+@@ -528,7 +536,16 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
+   }
+ 
+   // Using C WGPU types instead of C++ wrappers to avoid destructor overhead
+-  std::array<WGPUBindGroupEntry, MaxTextures * 2> textureEntries{};
++  std::array<WGPUBindGroupEntry, MaxTextures * 2 + 1> textureEntries{};
++  wgpu::TextureView glowView; // (kept alive until the bind group is made)
++  {  // glow mask (patch 0040): binding MaxTextures * 2, sampled with its texture map's sampler
++    if (info.glowSlot != 0) {
++      glowView = glow::mask_view(g_gxState.glow[info.glowSlot - 1].maskId);
++    }
++    WGPUBindGroupEntry& glowEntry = textureEntries[MaxTextures * 2];
++    glowEntry.binding = MaxTextures * 2;
++    glowEntry.textureView = glowView ? glowView.Get() : sEmptyTextureView.Get();
++  }
+   for (u32 i = 0; i < MaxTextures; ++i) {
+     const auto& tex = g_gxState.textures[i];
+     WGPUBindGroupEntry& textureEntry = textureEntries[i * 2];
+@@ -556,7 +573,16 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
+ 
+ void initialize() noexcept {
+   {
+-    std::array<wgpu::BindGroupLayoutEntry, MaxTextures * 2> textureEntries;
++    std::array<wgpu::BindGroupLayoutEntry, MaxTextures * 2 + 1> textureEntries;
++    textureEntries[MaxTextures * 2] = {  // glow mask (patch 0040)
++        .binding = MaxTextures * 2,
++        .visibility = wgpu::ShaderStage::Fragment,
++        .texture =
++            {
++                .sampleType = wgpu::TextureSampleType::Float,
++                .viewDimension = wgpu::TextureViewDimension::e2D,
++            },
++    };
+     for (u32 i = 0; i < MaxTextures; ++i) {
+       textureEntries[i * 2] = {
+           .binding = i * 2,
+@@ -595,7 +621,8 @@ void initialize() noexcept {
+     sEmptyTextureView = sEmptyTexture.CreateView();
+   }
+   {
+-    std::array<wgpu::BindGroupEntry, MaxTextures * 2> entries;
++    std::array<wgpu::BindGroupEntry, MaxTextures * 2 + 1> entries;
++    entries[MaxTextures * 2] = {.binding = MaxTextures * 2, .textureView = sEmptyTextureView};  // glow mask
+     for (u32 i = 0; i < MaxTextures; ++i) {
+       entries[i * 2] = {
+           .binding = i * 2,
+@@ -633,6 +660,7 @@ void initialize() noexcept {
+ void shutdown() noexcept {
+   // TODO we should probably store this all in g_state.gx instead
+   sTextureBindGroupLayout = {};
++  glow::shutdown();
+   for (auto& item : g_gxState.textures) {
+     item.ref.reset();
+   }
+diff --git a/lib/gx/gx.hpp b/lib/gx/gx.hpp
+index 8f8bf73..62a1c58 100644
+--- a/lib/gx/gx.hpp
++++ b/lib/gx/gx.hpp
+@@ -457,6 +457,12 @@ struct GXState {
+   // Cache state
+   bool drawsBlocking = false;
+   std::array<gfx::TextureBind, MaxTextures> textures;
++  // Glow masks per texture map (GX_AURORA_SET_GLOW, patch 0040): mask id (0 = none), color x gain
++  struct GlowBind {
++    u32 maskId = 0;
++    float r = 0.f, g = 0.f, b = 0.f; // color x gain
++  };
++  std::array<GlowBind, MaxTextures> glow{};
+   u16 lastVtxSize = 0;
+   GXVtxFmt lastVtxFmt = GX_MAX_VTXFMT;
+   u8 dirty = DirtyAll;
+@@ -567,7 +573,7 @@ struct ShaderConfig {
+   u8 fogRangeEnabled : 1 = false;
+   u8 zFreeze : 1 = false; // depth from the zfreeze reference plane (GenMode bit 19)
+   u8 pad1 : 4 = 0;
+-  u8 pad2 = 0;
++  u8 glowSlot = 0; // texture map with a glow mask + 1 (0 = none; patch 0040)
+   std::array<AttrConfig, MaxVtxAttr> attrs;
+   std::array<TevSwap, MaxTevSwap> tevSwapTable;
+   std::array<TevStage, MaxTevStages> tevStages;
+@@ -607,6 +613,7 @@ struct ShaderInfo {
+   u8 lineMode : 2 = 0;
+   bool zFreeze : 1 = false;
+   bool nbtCache : 1 = false; // binormal / tangent read without NBT data: GXState::nbtCache (uniform)
++  u8 glowSlot = 0;           // ShaderConfig::glowSlot: glow mask on texture map glowSlot - 1 (patch 0040)
+ };
+ struct BindGroupRanges {
+   std::array<gfx::Range, MaxIndexAttr> vaRanges{};
+diff --git a/lib/gx/shader.cpp b/lib/gx/shader.cpp
+index 0a06e54..af3b179 100644
+--- a/lib/gx/shader.cpp
++++ b/lib/gx/shader.cpp
+@@ -1353,6 +1353,13 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+   if (info.usedIndStages.any()) {
+     fragmentFnPre += "\n    var t_TexCoord = vec2f(0.0);";
+   }
++  // Glow mask (patch 0040): sampled with the first stage that samples the masked map. Its colour
++  // is the light given off; its alpha marks the lit spots as solid (windows the texture leaves as
++  // see-through holes: Home One's hull)
++  bool glowSampled = false;
++  if (info.glowSlot != 0) {
++    fragmentFnPre += "\n    var glow_m = vec4f(0.0);";
++  }
+   for (int i = 0; i < config.tevStageCount; ++i) {
+     const auto& stage = config.tevStages[i];
+     const bool needsIndirectCoord = stage.indTexMtxId != GX_ITM_OFF;
+@@ -1532,10 +1539,22 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+     fragmentFnPre +=
+         fmt::format("\n    var sampled{0} = textureSampleBias(tex{1}, tex{1}_samp, {2}, ubuf.tex{1}_size_bias.z);", i,
+                     underlying(stage.texMapId), uvIn);
++    if (info.glowSlot != 0 && !glowSampled && static_cast<u32>(underlying(stage.texMapId)) == info.glowSlot - 1u) {
++      glowSampled = true;
++      fragmentFnPre += fmt::format("\n    glow_m = textureSampleBias(glow_tex, tex{0}_samp, {1}, ubuf.tex{0}_size_bias.z);",
++                                   underlying(stage.texMapId), uvIn);
++    }
+   }
+   if (info.usesPTTexMtx.any()) {
+     uniBufAttrs += fmt::format("\n    postmtx: array<mat3x4f, {}>,", MaxPTTexMtx);
+   }
++  if (info.glowSlot != 0) {
++    // Self-lit (patch 0040): added after lighting and TEV, before fog, never past full brightness
++    // (so values the TEV keeps above 1 are left alone)
++    fragmentFn += "\n    // Glow mask"
++                  "\n    prev = vec4f(prev.rgb + min(glow_m.rgb * ubuf.glow.rgb, max(vec3f(1.0) - prev.rgb, vec3f(0.0))),"
++                  " max(prev.a, glow_m.a));";
++  }
+   if (info.usesFog) {
+     uniformPre +=
+         "\n"
+@@ -1605,6 +1624,10 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+         "var tex{0}_samp: sampler;",
+         i, i * 2, i * 2 + 1);
+   }
++  if (info.glowSlot != 0) {
++    uniBufAttrs += "\n    glow: vec4f,"; // last, as fill_uniform writes it
++    texBindings += fmt::format("\n@group(2) @binding({})\nvar glow_tex: texture_2d<f32>;", MaxTextures * 2);
++  }
+   if (!prevColorNormalized && !prevAlphaNormalized) {
+     fragmentFn += "\n    prev = tev_overflow_vec4f(prev);";
+   } else if (!prevColorNormalized) {
+diff --git a/lib/gx/shader_info.cpp b/lib/gx/shader_info.cpp
+index 8ede9f4..e2d4a2e 100644
+--- a/lib/gx/shader_info.cpp
++++ b/lib/gx/shader_info.cpp
+@@ -416,6 +416,10 @@ ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
+     info.uniformSize += MaxIndTexMtxs * sizeof(Mat2x4<float>);
+   }
+   info.uniformSize += info.sampledTextures.count() * sizeof(Vec4<float>);
++  if (config.glowSlot != 0 && config.glowSlot <= MaxTextures && info.sampledTextures.test(config.glowSlot - 1)) {
++    info.glowSlot = config.glowSlot; // glow mask (patch 0040)
++    info.uniformSize += sizeof(Vec4<float>); // glow: color x gain
++  }
+   info.uniformSize = gfx::align_uniform(info.uniformSize);
+   if (info.uniformSize > MaxUniformSize) {
+     Log.fatal("Uniform size exceeds maximum: {} > {}", info.uniformSize, MaxUniformSize);
+@@ -642,6 +646,10 @@ static void fill_uniform(ByteBuffer& buf, const ShaderInfo& info) noexcept {
+     }
+     buf.append(texture_size_bias(get_texture(static_cast<GXTexMapID>(i))));
+   }
++  if (info.glowSlot != 0) {
++    const auto& glow = g_gxState.glow[info.glowSlot - 1];
++    buf.append(Vec4<float>{glow.r, glow.g, glow.b, 0.f}); // glow (patch 0040), last in the block
++  }
+ }
+ 
+ gfx::Range build_uniform(const ShaderInfo& info) noexcept {

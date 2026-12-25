@@ -18,6 +18,7 @@
 #include <mutex>
 #include <set>
 
+#include "lang.h"
 #include "mods.h"
 #include "runtime.h"
 
@@ -66,13 +67,12 @@ u32 asBits(float f) {
     return v;
 }
 
-// Where Rogue Leader (GSWE64) keeps code: the exception vectors, the main DOL's text, and the
-// game's text in its virtual memory. (0x80001800-0x80003000, where Dolphin puts its code
-// handler, is free memory here: writes there are data.)
+// Where Rogue Leader keeps code: the exception vectors, the main DOL's text, and the game's text
+// in its virtual memory (the release's code sections, inGameCode). (0x80001800-0x80003000, where
+// Dolphin puts its code handler, is free memory here: writes there are data.)
 bool isCodeAddr(u32 a) {
     if (a >= 0xC0000000u && a < 0xC1800000u) a -= 0x40000000u;
-    return (a >= 0x80000100u && a < 0x80001800u) || (a >= 0x80003100u && a < 0x8005C360u) ||
-           (a >= 0x7FC00000u && a < 0x7FD9E2F0u);
+    return (a >= 0x80000100u && a < 0x80001800u) || inGameCode(a);
 }
 
 std::string hex8(u32 v) {
@@ -531,7 +531,7 @@ std::string geckoProblem(const std::vector<std::pair<u32, u32>>& L) {
         case 0x00: case 0x02: case 0x04: case 0x06: case 0x08:
             if (!usePo && baKnown) {
                 const u32 a = ba + (w0 & 0x01FFFFFFu);
-                if (isCodeAddr(a)) return "It changes the game's code at " + hex8(a) + ", which is recompiled ahead of time.";
+                if (isCodeAddr(a)) return lang::text("CODES_CHANGES_CODE", {hex8(a)});
             }
             break;
         case 0x20: case 0x22: case 0x24: case 0x26: case 0x28: case 0x2A: case 0x2C: case 0x2E:
@@ -550,13 +550,13 @@ std::string geckoProblem(const std::vector<std::pair<u32, u32>>& L) {
             baKnown = true;
             break;
         case 0xC2: case 0xC4: case 0xC6:
-            return "It inserts code into the game (Gecko C2 / C6), which is recompiled ahead of time.";
+            return lang::text("CODES_INSERTS_CODE");
         case 0xC0:
-            return "It runs PowerPC code of its own (Gecko C0), which Red Two does not support.";
+            return lang::text("CODES_RUNS_CODE");
         default: {
-            char b[96];
-            snprintf(b, sizeof b, "It uses Gecko code type %02X, which Red Two does not support.", w0 >> 24);
-            return b;
+            char b[8];
+            snprintf(b, sizeof b, "%02X", w0 >> 24);
+            return lang::text("CODES_GECKO_TYPE", {b});
         }
         }
         i += 1 + geckoExtraLines(op, w0, w1);
@@ -569,13 +569,13 @@ std::string arProblem(const std::vector<std::pair<u32, u32>>& L) {
         const u32 w = L[i].first, v = L[i].second;
         if (w == 0) {
             const u32 z = v >> 29;
-            if (z == 3 || z > 4) return "It uses an Action Replay zero code Red Two does not support.";
+            if (z == 3 || z > 4) return lang::text("CODES_AR_ZERO_CODE");
             if (z == 4) i++;  // its data line
             continue;
         }
         const u32 type = (w >> 27) & 7, sub = (w >> 30) & 3;
         if (type == 0 && sub != 3 && isCodeAddr(arAddr(w)))
-            return "It changes the game's code at " + hex8(arAddr(w)) + ", which is recompiled ahead of time.";
+            return lang::text("CODES_CHANGES_CODE", {hex8(arAddr(w))});
     }
     return {};
 }
@@ -597,7 +597,7 @@ void classifyCode(Code& c) {
     c.why.clear();
     if (c.lines.empty()) {
         c.supported = false;
-        c.why = "The code has no lines.";
+        c.why = lang::text("CODES_NO_LINES");
         return;
     }
     if (c.kind == CodeKind::Patch) {
@@ -605,12 +605,12 @@ void classifyCode(Code& c) {
             Patch p;
             if (!parsePatch(l, p)) {
                 c.supported = false;
-                c.why = "Unreadable patch line: " + l;
+                c.why = lang::text("CODES_BAD_PATCH_LINE", {l});
                 return;
             }
             if (isCodeAddr(p.addr)) {
                 c.supported = false;
-                c.why = "It changes the game's code at " + hex8(p.addr) + ", which is recompiled ahead of time.";
+                c.why = lang::text("CODES_CHANGES_CODE", {hex8(p.addr)});
                 return;
             }
         }
@@ -620,8 +620,7 @@ void classifyCode(Code& c) {
     const auto L = pairs(c, ok);
     if (!ok) {
         c.supported = false;
-        c.why = c.kind == CodeKind::ActionReplay ? "Encrypted or unreadable Action Replay code (enter it decrypted, as Dolphin stores it)."
-                                                 : "Unreadable code lines.";
+        c.why = lang::text(c.kind == CodeKind::ActionReplay ? "CODES_AR_UNREADABLE" : "CODES_UNREADABLE");
         return;
     }
     c.why = c.kind == CodeKind::Gecko ? geckoProblem(L) : arProblem(L);
@@ -744,11 +743,18 @@ std::string codesPath() {
     if (const char* p = getenv("R2_CODES")) return p;
     if (envFlag("R2_BACKGROUND") || envFlag("R2_HEADLESS") || getenv("R2_INPUT")) return {};
     const std::string u = userDir();
-    return u.empty() ? std::string() : u + "codes.ini";
+    // codes are written for one release's memory: codes.ini for the USA disc, codes_<game ID>.ini
+    // for the others
+    const std::string id = currentGameId();
+    return u.empty() ? std::string() : u + (id == "GSWE64" ? std::string("codes.ini") : "codes_" + id + ".ini");
 }
 
 void codesInit() {
     const std::string path = codesPath();
+    {
+        std::lock_guard lk(s_mutex);
+        s_codes.clear();  // (again once the disc is known: another release has its own file)
+    }
     if (path.empty()) return;
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return;

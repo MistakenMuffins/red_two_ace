@@ -48,6 +48,25 @@ void webLoginStop();
 bool webLoginRunning();
 void webLoginPoll();                                     // frame / idle: a login the page sent
 void webLoginResult(bool ok, const std::string& text);  // onLogin: what the page shows next
+// Login from a phone (ra_phone.cpp): a QR code that opens a login page this computer serves on its
+// local network while ACHIEVEMENTS shows the code (5 minutes at most)
+struct PhoneLogin {
+    enum { Off, Waiting, LoggingIn, Done, Failed };
+    int state = Off;             // Waiting with size 0: the code being made
+    int size = 0;                // the code's modules a side (0: none)
+    std::vector<uint8_t> qr;     // the code (phoneLoginDark)
+    std::string where;           // this computer's address on the network (shown in the menu, never logged)
+    int whereN = 0, whereCount = 0;  // ... which of its addresses that is (pressing the row again: the next)
+    int secsLeft = 0;            // how long the code still works
+    std::string msg;             // a login turned down, or why it stopped
+    unsigned done = 0;           // logins that worked this way
+};
+void phoneLoginStart();               // shows a code (and serves the page); while one is shown: the next address's
+void phoneLoginStop();
+PhoneLogin phoneLoginStatus();        // each frame the menu shows it: also keeps it up
+bool phoneLoginDark(const PhoneLogin& p, int x, int y);
+void phoneLoginPoll();                // frame / idle: a login the phone sent
+void phoneLoginResult(bool ok, const std::string& text);  // onLogin: what the phone's page says next
 
 struct Achievement {
     uint32_t id = 0;

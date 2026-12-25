@@ -1,0 +1,52 @@
+diff --git a/lib/gfx/pipeline_cache.cpp b/lib/gfx/pipeline_cache.cpp
+index c9f0520..83ebb89 100644
+--- a/lib/gfx/pipeline_cache.cpp
++++ b/lib/gfx/pipeline_cache.cpp
+@@ -1122,6 +1122,23 @@ PipelineRef find_pipeline(const rmlui::PipelineConfig& config) {
+ }
+ #endif
+ 
++// patch 0044: with extra scene targets (Red Two's normal + glow buffers) the scene layout differs
++// from the offscreen one, and building every cached pipeline for both doubled the startup
++// precompile (13k pipelines instead of 6.5k). Few draws go offscreen, so with ubershaders on only
++// the uber pipelines are built for it up front: an offscreen draw uses one until its specialized
++// pipeline, requested by the draw itself, is ready. Ubershaders off: all of them, as before.
++// And the warmup still queued for the layout before (the boot queues the whole cache for the plain
++// layout, then the targets turn on) is dropped: that layout is never drawn with again, and being
++// the same as the offscreen one it rebuilt the full set for it anyway.
++template <typename Config>
++static bool prebuild_offscreen(const Config& config) {
++  if constexpr (std::is_same_v<Config, gx::PipelineConfig>) {
++    return gx::g_uberMode == gx::UberMode::Off || gx::is_uber_config(config);
++  } else {
++    return true;
++  }
++}
++
+ void rebuild_pipeline_cache() {
+   ZoneScoped;
+   const auto scene = scene_render_target_layout();
+@@ -1130,6 +1147,14 @@ void rebuild_pipeline_cache() {
+   offscreen.sampleCount = 1;
+   detail::finalize_render_target_layout(offscreen);
+   g_pipelineLayoutKey = scene.key;
++  {
++    std::lock_guard lock{g_pipelineMutex};
++    for (const auto& pending : g_backgroundPipelineQueue) {
++      g_pendingPipelines.erase(pending.hash);
++      --queuedPipelines;
++    }
++    g_backgroundPipelineQueue.clear();
++  }
+ 
+   std::vector<KnownPipeline> known;
+   {
+@@ -1144,7 +1169,7 @@ void rebuild_pipeline_cache() {
+     std::visit(
+         [&](const auto& config) {
+           resolve_pipeline(pipeline.type, config, scene, PipelinePriority::Background);
+-          if (offscreen.key != scene.key) {
++          if (offscreen.key != scene.key && prebuild_offscreen(config)) {
+             resolve_pipeline(pipeline.type, config, offscreen, PipelinePriority::Background);
+           }
+         },

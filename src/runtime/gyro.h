@@ -15,6 +15,9 @@ void init();  // with Aurora's pads: registers the input layer that collects sen
 // joy: the input thread's controller lock is held (SDL's controller API may be called)
 void apply(PADStatus& port1, bool joy);
 void setFlight(bool flying);  // each game frame (hle_game.cpp): the player's craft flies
+// the free crosshair (setting mouseAim Crosshair) while it steers: where it is, from the middle of
+// the screen in half screen heights (right, up); false: the craft aims straight ahead
+bool crosshair(float& x, float& y);
 // the controller whose gyro is read (empty: none found) - for the menu
 std::string controllerName();
 
@@ -23,7 +26,7 @@ std::string controllerName();
 // P1 / P3 / P2 / P4; "touch" is not an SDL button: a finger on the touchpad - DualSense, DualShock 4)
 struct Button {
     const char* sdlName;
-    const char* label;
+    const char* label;  // English (logs); the menu shows buttonText
 };
 inline constexpr Button kButtons[] = {
     {"misc3", "Left stick touch"},    {"misc4", "Right stick touch"},  {"touch", "Touchpad touch"},
@@ -38,5 +41,7 @@ inline constexpr int kButtonCount = int(sizeof kButtons / sizeof kButtons[0]);
 // touchpad touch and left stick click it has (an index into kButtons)
 u32 availableButtons();
 int effectiveButton();
+// kButtons[i]'s label in the menu's language ("" for an index outside kButtons)
+std::string buttonText(int i);
 
 }  // namespace rt::gyro

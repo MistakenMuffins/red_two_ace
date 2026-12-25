@@ -1,0 +1,269 @@
+diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -171,6 +171,17 @@ extern "C" {
+ #define GX_AURORA_RESIDENT_FREE 0x0045
+ #define GX_AURORA_DRAW_RESIDENT 0x0046
+ 
++/**
++ * Instanced draws (Red Two, patch 0048): until the next one of these, each triangle or quad draw is
++ * drawn once per matrix given, all with the state of the moment. Lines and points are drawn as usual.
++ *
++ * GX_AURORA_SET_INSTANCES: u32 count (0: off), then count x 12 host-endian f32: model -> view, 3 rows
++ *   of 4. It stands in for the position matrix of every vertex (whatever its index), its 3x3 over the
++ *   length of its first column for the normal matrix, and its 3x3 without translation for GX_TEXMTX0
++ *   (what a game loads for a map that follows the normals). Ends with the frame.
++ */
++#define GX_AURORA_SET_INSTANCES 0x0047
++
+ /**
+  * Asynchronous readback of EFB points.
+  *
+diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -1120,7 +1120,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+     return;
+   }
+ 
+-  DrawImmediateData immediates{.vtxStart = vertRange.offset, .currentPnMtx = state.currentPnMtx};
++  DrawImmediateData immediates{.vtxStart = vertRange.offset, .currentPnMtx = state.currentPnMtx, .instanceBase = state.instanceBase};
+   for (int i = GX_VA_POS; i <= GX_VA_TEX7; ++i) {
+     if (state.vtxDesc[i] != GX_INDEX8 && state.vtxDesc[i] != GX_INDEX16) {
+       continue;
+@@ -1216,7 +1216,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+ 
+   state.dirty &= ~DirtyImmediates;
+ 
+-  uint32_t instanceCount = 1;
++  uint32_t instanceCount = std::max(state.instanceCount, 1u);
+   if (prim == GX_LINES) {
+     instanceCount = vtxCount / 2;
+   } else if (prim == GX_LINESTRIP) {
+@@ -1321,7 +1321,8 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
+   const bool cleanState = g_gxState.dirty == 0 && fmt == sDrawCache.lastDrawFmt && sDrawCache.lineMode == 0 &&
+                           prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS;
+   auto* lastDraw = cleanState ? gfx::get_last_draw_command<DrawData>() : nullptr;
+-  const bool canMerge = lastDraw != nullptr && lastDraw->instanceCount == 1;
++  // (instances: the same ones, else the state would be dirty)
++  const bool canMerge = lastDraw != nullptr && lastDraw->instanceCount == std::max(g_gxState.instanceCount, 1u);
+ 
+   // The frame's buffers are fixed-size: a draw that would overflow one is dropped (and counted)
+   // rather than ending the program. Index bound: lines expand to 12 bytes a vertex at most, and
+@@ -1724,6 +1725,19 @@ void handle_aurora(ByteReader& reader) noexcept {
+     push_gx_draw(prim, fmt, static_cast<u16>(m.vtxCount), vertRange, idxRange, m.idxCount);
+     // (never merged with: its ranges are not the frame's)
+     sDrawCache.lastDrawFmt = GX_MAX_VTXFMT;
++  } else if (subCmd == GX_AURORA_SET_INSTANCES) {
++    const u32 count = reader.read<u32>();
++    const auto data = reader.take(size_t(count) * sizeof(Mat3x4<float>));
++    g_gxState.instanceCount = 0;
++    if (count != 0) {
++      if (gfx::frame_has_room(64 * 1024, 64 * 1024, 64 * 1024, data.size() + 64 * 1024)) {
++        g_gxState.instanceBase = gfx::push_storage(data.data(), data.size()).offset / sizeof(u32);
++        g_gxState.instanceCount = count;
++      } else {
++        gfx::note_dropped_draw(); // (only the matrices loaded the usual way are drawn)
++      }
++    }
++    g_gxState.dirty |= DirtyPipeline | DirtyImmediates;
+   } else if (subCmd == GX_AURORA_DEBUG_GROUP_PUSH) {
+     auto label = reader.read_string();
+     gfx::push_debug_group(std::move(label));
+@@ -1751,6 +1765,10 @@ void handle_aurora(ByteReader& reader) noexcept {
+ }
+ 
+ void clear_draw_cache() noexcept {
++  if (g_gxState.instanceCount != 0) { // patch 0048: the matrices were the frame's
++    g_gxState.instanceCount = 0;
++    g_gxState.dirty |= DirtyPipeline | DirtyImmediates;
++  }
+   sDrawCache.bindGeneration = 0;
+   sDrawCache.uniformRange = {};
+   sDrawCache.fogRange = {};
+diff --git a/lib/gx/gx.cpp b/lib/gx/gx.cpp
+--- a/lib/gx/gx.cpp
++++ b/lib/gx/gx.cpp
+@@ -461,6 +461,7 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
+   } else {
+     config.shaderConfig.lineMode = 0;
+     config.shaderConfig.zFreeze = g_gxState.zFreeze;
++    config.shaderConfig.instanced = g_gxState.instanceCount != 0;
+   }
+   config.shaderConfig.tevSwapTable = g_gxState.tevSwapTable;
+   for (u8 i = 0; i < g_gxState.numTevStages; ++i) {
+diff --git a/lib/gx/gx.hpp b/lib/gx/gx.hpp
+--- a/lib/gx/gx.hpp
++++ b/lib/gx/gx.hpp
+@@ -80,7 +80,7 @@ struct DrawImmediateData {
+   u32 vtxStart = 0;
+   u32 currentPnMtx = 0;
+   u32 fogRangeBase = 0;
+-  u32 _pad = 0;
++  u32 instanceBase = 0; // GXState::instanceBase (patch 0048)
+   std::array<u32, MaxIndexAttr> arrayStart{};
+ };
+ static_assert(std::has_unique_object_representations_v<DrawImmediateData>);
+@@ -411,6 +411,10 @@ struct GXState {
+   bool zFreeze = false;
+   Vec4<float> zFreezePlane{0.f, 0.f, 0.f, 0.f};
+   u32 zFreezePlaneGen = 0;
++  // GX_AURORA_SET_INSTANCES (patch 0048): how many (0: off) and where their matrices start in the
++  // storage buffer, in words
++  u32 instanceCount = 0;
++  u32 instanceBase = 0;
+   // The binormal and tangent the vertex unit last held (as loaded: before the normal matrix),
+   // from the last vertex of the last draw whose format had NBT normals. Hardware uses them for
+   // vertices without binormal / tangent data (Rogue Leader's terrain emboss: a dummy triangle
+@@ -575,7 +579,8 @@ struct ShaderConfig {
+   u8 lineMode : 2 = 0; // 1 = GX_LINES, 2 = GX_LINESTRIP, 3 = GX_POINTS
+   u8 fogRangeEnabled : 1 = false;
+   u8 zFreeze : 1 = false; // depth from the zfreeze reference plane (GenMode bit 19)
+-  u8 pad1 : 4 = 0;
++  u8 instanced : 1 = false; // a matrix per instance (GX_AURORA_SET_INSTANCES, patch 0048)
++  u8 pad1 : 3 = 0;
+   u8 glowSlot = 0; // texture map with a glow mask + 1 (0 = none; patch 0040)
+   std::array<AttrConfig, MaxVtxAttr> attrs;
+   std::array<TevSwap, MaxTevSwap> tevSwapTable;
+diff --git a/lib/gx/shader.cpp b/lib/gx/shader.cpp
+--- a/lib/gx/shader.cpp
++++ b/lib/gx/shader.cpp
+@@ -978,6 +978,12 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+           attr_load(config, GX_VA_PNMTXIDX, "vidx_b"sv));
+     }
+     vidxAttr = "in_vidx"sv;
++  } else if (config.instanced) {
++    vtxInAttrs += ",\n    @builtin(instance_index) iidx: u32";
++    vtxXfrAttrsPre += InstanceMatrices;
++    if (config.attrs[GX_VA_PNMTXIDX].attrType == GX_NONE) {
++      vtxXfrAttrsPre += "\n    let in_pnmtxidx = imm.current_pnmtx;";
++    }
+   } else if (config.attrs[GX_VA_PNMTXIDX].attrType == GX_NONE) {
+     vtxXfrAttrsPre += "\n    let in_pnmtxidx = imm.current_pnmtx;";
+   }
+@@ -1751,7 +1757,7 @@ struct Immediate {{
+     vtx_start: u32,
+     current_pnmtx: u32,
+     fog_range_base: u32,
+-    _pad: u32,
++    instance_base: u32,
+     array_start0: vec4u,
+     array_start1: vec4u,
+     array_start2: vec4u,
+@@ -1788,6 +1794,11 @@ fn fs_main(in: VertexOutput) -> {10} {{{6}{5}{11}
+ )""",
+                   uniBufAttrs, texBindings, vtxOutAttrs, vtxInAttrs, vtxXfrAttrs, fragmentFn, fragmentFnPre,
+                   vtxXfrAttrsPre, uniformPre, fragmentOutput, fragmentOutputType, fragmentReturn, WgslHelpers);
++  if (config.instanced) {
++    replace_all(shaderSource, "ubuf.postex_mtx[in_pnmtxidx]", "inst_pos");
++    replace_all(shaderSource, "ubuf.nrm_mtx[in_pnmtxidx]", "inst_nrm");
++    replace_all(shaderSource, fmt::format("ubuf.postex_mtx[{}]", GX_TEXMTX0 / 3), "inst_tex");
++  }
+   if (dstAlphaMode == DstAlphaMode::DualSource) {
+     shaderSource.insert(0, "enable dual_source_blending;\n");
+   }
+diff --git a/lib/gx/uber.cpp b/lib/gx/uber.cpp
+--- a/lib/gx/uber.cpp
++++ b/lib/gx/uber.cpp
+@@ -13,12 +13,6 @@ namespace aurora::gx {
+ UberMode g_uberMode = UberMode::Hybrid;
+ 
+ namespace {
+-void replace_all(std::string& s, std::string_view token, std::string_view value) {
+-  for (size_t pos = s.find(token); pos != std::string::npos; pos = s.find(token, pos + value.size())) {
+-    s.replace(pos, token.size(), value);
+-  }
+-}
+-
+ // Attribute loads for one storage buffer (direct data in vbuf, indexed arrays in abuf).
+ constexpr std::string_view FetchTemplate = R"(
+ fn fetch_num_BUF(off: u32, ct: u32, cnt: u32, frac: u32, le: bool) -> vec4f {
+@@ -100,7 +94,7 @@ struct Immediate {
+     vtx_start: u32,
+     current_pnmtx: u32,
+     fog_range_base: u32,
+-    _pad: u32,
++    instance_base: u32,
+     array_start0: vec4u,
+     array_start1: vec4u,
+     array_start2: vec4u,
+@@ -840,6 +834,7 @@ PipelineConfig uber_pipeline_config(const PipelineConfig& config) noexcept {
+   uber.shaderConfig = {};
+   uber.shaderConfig.lineMode = config.shaderConfig.lineMode;
+   uber.shaderConfig.zFreeze = config.shaderConfig.zFreeze;
++  uber.shaderConfig.instanced = config.shaderConfig.instanced;
+   // The destination alpha value reaches the blend constant at draw time; only whether there is one
+   // (and whether it is 0, see create_pipeline) changes the pipeline.
+   if (uber.dstAlpha != UINT32_MAX && uber.dstAlpha != 0) {
+@@ -848,7 +843,7 @@ PipelineConfig uber_pipeline_config(const PipelineConfig& config) noexcept {
+   return uber;
+ }
+ 
+-static std::string build_uber_shader_source(u8 lineMode, bool zFreeze, DstAlphaMode dstAlphaMode,
++static std::string build_uber_shader_source(u8 lineMode, bool zFreeze, bool instanced, DstAlphaMode dstAlphaMode,
+                                             uint32_t normalAttachment, uint32_t glowAttachment) {
+   std::string src;
+   if (dstAlphaMode == DstAlphaMode::DualSource) {
+@@ -929,6 +924,15 @@ static std::string build_uber_shader_source(u8 lineMode, bool zFreeze, DstAlphaM
+         "\n            p.x += ubuf.line.z;"
+         "\n        }";
+   }
++  if (instanced && lineMode == 0) { // patch 0048
++    vtxIn = ",\n    @builtin(instance_index) iidx: u32";
++    vtxPre.insert(0, InstanceMatrices);
++    replace_all(vtxPre, "ubuf.postex_mtx[in_pnmtxidx]", "inst_pos");
++    replace_all(body, "ubuf.nrm_mtx[in_pnmtxidx]", "inst_nrm");
++    replace_all(body, "t = tc * xf_rows_mtx(g.z >> 4u);",
++                fmt::format("if ((g.z >> 4u) == {}u) {{ t = tc * inst_tex; }} else {{ t = tc * xf_rows_mtx(g.z >> 4u); }}",
++                            static_cast<u32>(GX_TEXMTX0)));
++  }
+   replace_all(body, "%VTX_IN%", vtxIn);
+   replace_all(body, "%VTX_PRE%", vtxPre);
+   replace_all(body, "%TC_OFFSET%", tcOffset);
+@@ -1021,11 +1025,12 @@ wgpu::ShaderModule build_uber_shader(const PipelineConfig& config, const gfx::Re
+     }
+   }
+   const auto source = build_uber_shader_source(config.shaderConfig.lineMode, config.shaderConfig.zFreeze,
+-                                               dstAlphaMode, normalAttachment, glowAttachment);
++                                               config.shaderConfig.instanced, dstAlphaMode, normalAttachment, glowAttachment);
+   wgpu::ShaderSourceWGSL wgslDescriptor{};
+   wgslDescriptor.code = source.c_str();
+-  const auto label = fmt::format("GX Ubershader {} {} {} {} {}", config.shaderConfig.lineMode,
+-                                 static_cast<u32>(config.shaderConfig.zFreeze), static_cast<u32>(dstAlphaMode),
++  const auto label = fmt::format("GX Ubershader {} {} {} {} {} {}", config.shaderConfig.lineMode,
++                                 static_cast<u32>(config.shaderConfig.zFreeze), static_cast<u32>(config.shaderConfig.instanced),
++                                 static_cast<u32>(dstAlphaMode),
+                                  normalAttachment, glowAttachment);
+   const wgpu::ShaderModuleDescriptor shaderDescriptor{
+       .nextInChain = &wgslDescriptor,
+diff --git a/lib/gx/wgsl_helpers.hpp b/lib/gx/wgsl_helpers.hpp
+--- a/lib/gx/wgsl_helpers.hpp
++++ b/lib/gx/wgsl_helpers.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <string>
+ #include <string_view>
+ 
+ namespace aurora::gx {
+@@ -332,4 +333,20 @@ fn tev_overflow_vec4f(in: vec4f) -> vec4f {
+   return (byte_space - floor(byte_space / 256.0) * 256.0) / 255.0;
+ }
+ )""";
++
++// patch 0048: an instanced draw's own matrices, in place of the ones its vertices name
++inline constexpr std::string_view InstanceMatrices =
++    "\n    let inst_at = imm.instance_base + iidx * 12u;"
++    "\n    let inst_pos = mat3x4f("
++    "\n        bitcast<vec4f>(vec4u(abuf[inst_at], abuf[inst_at + 1u], abuf[inst_at + 2u], abuf[inst_at + 3u])),"
++    "\n        bitcast<vec4f>(vec4u(abuf[inst_at + 4u], abuf[inst_at + 5u], abuf[inst_at + 6u], abuf[inst_at + 7u])),"
++    "\n        bitcast<vec4f>(vec4u(abuf[inst_at + 8u], abuf[inst_at + 9u], abuf[inst_at + 10u], abuf[inst_at + 11u])));"
++    "\n    let inst_tex = mat3x4f(vec4f(inst_pos[0].xyz, 0.0), vec4f(inst_pos[1].xyz, 0.0), vec4f(inst_pos[2].xyz, 0.0));"
++    "\n    let inst_nrm = inst_tex * (1.0 / max(length(vec3f(inst_pos[0].x, inst_pos[1].x, inst_pos[2].x)), 1e-10));";
++
++inline void replace_all(std::string& s, std::string_view token, std::string_view value) {
++  for (size_t pos = s.find(token); pos != std::string::npos; pos = s.find(token, pos + value.size())) {
++    s.replace(pos, token.size(), value);
++  }
++}
+ } // namespace aurora::gx

@@ -1,0 +1,31 @@
+{
+  "_about": "The Mon Calamari hangar bay (2026-12-11): a COPY of Home One's ship-select hangar, cleared out. The room is the disc's hangarCalamari model copied to a .glb (rl:, made once into imported\\rogue_leader), drawn as a placed model (not solid: the camera keeps to the bay's floor / ceiling, and a ship made inside a solid room's geometry likely blew up on the first try, 2026-12-11); none of the game's hangar code or its own hangar model runs. It loads the way the ship-select hangar does: host 19 (Home One's hangar), with \"empty\": true its level file is emptied before the game reads it, so none of the hangar's own objects (room, pilot, parked ships, decorations) are made and its models aren't loaded; only the copy is drawn, in the hangar's own coordinates (2026-12-11: Endurance brought the Death Star surface). Keys starting with _ are comments.",
+  "name": "Mon Calamari Hangar Bay",
+  "description": "Home One's hangar, cleared out.",
+  "author": "3DTwinkie",
+  "host": 19,
+  "empty": true,
+  "mode": "edit",
+  "editor": false,
+  "stage": "hangar",
+  "sky": "none",
+  "_sky_help": "none: no sky drawn (black past the hangar opening). The host's own sky (l19's sky19) is a desert backdrop that showed through the opening (2026-12-11: nauseating).",
+  "models": [
+    {
+      "id": 1,
+      "model": "rl:hangarcalamari@full",
+      "pos": [0, 0, 0],
+      "rot": [0, 0, 0],
+      "scale": 1,
+      "solid": false,
+      "brightness": 1.2
+    }
+  ],
+  "_bay_help": "spot: where a ship stands, on the floor in the middle of the room (x 0: the hangar's long axis, from the back wall to the opening at z -43; z 0: halfway; y: the floor). The original hangar's parked-ship row (x about -4) looked off to one side (2026-12-11). floor / ceiling: the room's floor (y 0) and the lowest beams under its ceiling (y 8.5), read from the copied model; the camera stays between them. camera: the first view round the spot (degrees; yaw 0 looks along +z), dist in game units, min / max the zoom limits (max keeps the camera inside the walls).",
+  "bay": {
+    "spot": [0.0, 0.0, 0.0],
+    "floor": 0.0,
+    "ceiling": 8.5,
+    "camera": { "yaw": 215, "pitch": -10, "dist": 18, "min": 2, "max": 28 }
+  }
+}

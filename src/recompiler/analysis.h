@@ -30,14 +30,31 @@ struct Config {
     std::set<uint32_t> notEntries;           // false positives to drop
     std::set<uint32_t> idleLoops;            // spin-wait loop heads: block until an event is due
     std::set<uint32_t> noPollLoops;          // loop heads whose back-edges take no interrupts
+    std::set<uint32_t> restores;             // leave their callers' callee-saved registers alone, whatever it looks like
     std::vector<uint32_t> embedded;          // layout.txt "embedded <addr>": DOL images inside the DOL
-    bool load(const std::string& dir);
+    // Another release of the game (GSWP64, ...): the USA config's addresses go through this
+    // map (config/<ID>/addrmap.txt: "<USA address> <this release's>"); empty for the USA release
+    std::string region = "GSWE64";
+    std::map<uint32_t, uint32_t> addrMap;
+    std::vector<std::string> notes;
+    std::set<uint32_t> wraps;                // hooks.txt "wrap": wrapEnter / wrapLeave around the function (custom_mission.cpp)
+    std::map<uint32_t, std::string> readLogs;  // readlog.txt "<pc> [tag]": loads reported to readLog() (RE logging)
+    bool loadMap(const std::string& path);
+    bool translate(uint32_t usa, uint32_t& here) const;
+    // dir: the USA config (symbols.txt, hooks.txt, layout.txt); extraDir: this release's own
+    // hooks.txt in its own addresses (optional)
+    bool load(const std::string& dir, const std::string& extraDir = "");
 };
 
 class Analysis {
 public:
     Analysis(const Image& img, const Config& cfg) : img_(img), cfg_(cfg) {}
     void run();
+    // What the register analysis (flow.cpp) found out about the first result: the tables whose
+    // base a register or a stack slot held (the lwzx that reads one -> its address), and entries
+    // that are no functions but places inside one. Bodies are built again. False: nothing new.
+    bool refine(const std::map<uint32_t, uint32_t>& bases, const std::set<uint32_t>& drop);
+    std::set<uint32_t> calledEntries() const;  // targets of bl
 
     std::set<uint32_t> entries;
     std::map<uint32_t, Function> funcs;
@@ -55,4 +72,5 @@ private:
 
     const Image& img_;
     const Config& cfg_;
+    std::map<uint32_t, uint32_t> tableBases_;
 };

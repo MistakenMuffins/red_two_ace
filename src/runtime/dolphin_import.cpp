@@ -36,6 +36,7 @@
 #include <thread>
 
 #include "card_image.h"
+#include "lang.h"
 #include "mods.h"
 #include "runtime.h"
 #include "settings.h"
@@ -267,7 +268,12 @@ std::string modTimeText(uint32_t secs) {
     return b;
 }
 
-bool isOurs(const uint8_t* entry) { return memcmp(entry, "GSWE64", 6) == 0; }
+// the release the disc is (Dolphin keeps each region's saves apart: GC\USA, GC\EUR, GC\JAP)
+bool isOurs(const uint8_t* entry) { return memcmp(entry, currentGameId().c_str(), 6) == 0; }
+const char* dolphinRegion() {
+    const ReleaseInfo* r = releaseInfo(currentGameId());
+    return r ? r->dolphin : "USA";
+}
 
 void addSave(DolphinScan& s, std::vector<uint8_t> gci, const std::string& where, const fs::path& from) {
     for (const auto& o : s.saves)
@@ -303,11 +309,13 @@ void scanRawCard(DolphinScan& s, const fs::path& file, const std::string& label)
         if (isOurs(g.data())) addSave(s, std::move(g), label, file);
 }
 
-// "...\MemoryCardA.raw" -> also "...\MemoryCardA.USA.raw" (Dolphin adds the region)
+// "...\MemoryCardA.raw" -> also "...\MemoryCardA.USA.raw" (Dolphin adds the region: USA, EUR, JAP)
 std::vector<fs::path> rawCardNames(const fs::path& p) {
     std::vector<fs::path> v{p};
     const std::string stem = str(p.stem());
-    if (lower(stem).find(".usa") == std::string::npos) v.push_back(p.parent_path() / u8p(stem + ".USA" + str(p.extension())));
+    const std::string region = dolphinRegion();
+    if (lower(stem).find("." + lower(region)) == std::string::npos)
+        v.push_back(p.parent_path() / u8p(stem + "." + region + str(p.extension())));
     return v;
 }
 
@@ -321,15 +329,15 @@ void scanUserDir(DolphinScan& s, const fs::path& user) {
     for (int slot = 0; slot < 2; slot++) {
         const char letter = char('A' + slot);
         const std::string slotName = std::string("Card ") + letter;
-        std::vector<fs::path> gciDirs{user / "GC" / "USA" / slotName};
+        std::vector<fs::path> gciDirs{user / "GC" / dolphinRegion() / slotName};
         const std::string gciOverride = get(slot ? "Core.GCIFolderBPath" : "Core.GCIFolderAPath");
         if (!gciOverride.empty()) gciDirs.push_back(u8p(gciOverride));
-        for (const auto& d : gciDirs) scanGciFolder(s, d, "Dolphin's card " + std::string(1, letter));
+        for (const auto& d : gciDirs) scanGciFolder(s, d, lang::text("MODS_DOLPHIN_CARD", {std::string(1, letter)}));
         std::vector<fs::path> raws = rawCardNames(user / "GC" / (std::string("MemoryCard") + letter + ".raw"));
         const std::string rawOverride = get(slot ? "Core.MemcardBPath" : "Core.MemcardAPath");
         if (!rawOverride.empty())
             for (const auto& r : rawCardNames(u8p(rawOverride))) raws.push_back(r);
-        for (const auto& r : raws) scanRawCard(s, r, "Dolphin's card " + std::string(1, letter) + " (" + str(r.filename()) + ")");
+        for (const auto& r : raws) scanRawCard(s, r, lang::text("MODS_DOLPHIN_CARD_FILE", {std::string(1, letter), str(r.filename())}));
     }
     // texture packs
     std::string load = get("General.LoadPath");
@@ -359,7 +367,8 @@ void scanUserDir(DolphinScan& s, const fs::path& user) {
 }
 
 void readCodes(std::vector<Code>& codes, const fs::path& dir) {
-    for (const char* name : {"GSW.ini", "GSWE64.ini", "GSWE64r0.ini"}) {
+    const std::string id = currentGameId();
+    for (const std::string& name : {std::string("GSW.ini"), id + ".ini", id + "r0.ini"}) {
         std::string text;
         if (readText(dir / name, text)) parseCodeIni(text, codes);
     }
@@ -397,7 +406,7 @@ bool copyPacks(const std::vector<DolphinPack>& packs, CopyProgress& pr, std::str
         if (fs::exists(i.to, e2) && fs::file_size(i.to, e2) == i.size) {
             kept++;
         } else if (!fs::copy_file(i.from, i.to, fs::copy_options::overwrite_existing, e2)) {
-            message = "could not copy " + str(i.from) + ": " + e2.message();
+            message = lang::text("MODS_DOLPHIN_COPY_FAILED", {str(i.from), e2.message()});
             return false;
         } else {
             copied++;
@@ -405,10 +414,10 @@ bool copyPacks(const std::vector<DolphinPack>& packs, CopyProgress& pr, std::str
         pr.bytesDone += i.size;
         pr.filesDone++;
     }
-    char b[256];
-    snprintf(b, sizeof b, "%u texture files (%.1f GB) in %s: %u copied, %u already there.", unsigned(items.size()),
-             double(total) / double(1ull << 30), texturesDir().c_str(), copied, kept);
-    message = b;
+    char gb[32];
+    snprintf(gb, sizeof gb, "%.1f", double(total) / double(1ull << 30));
+    message = lang::text("MODS_DOLPHIN_COPIED", {std::to_string(items.size()), gb, texturesDir(), std::to_string(copied),
+                                                 std::to_string(kept)});
     return true;
 }
 
@@ -448,7 +457,7 @@ DolphinScan scanDolphin() {
 bool importSave(const DolphinSave& save, std::string& message) {
     std::string err;
     if (!card::validGci(save.gci, err)) {
-        message = "The save is not usable: " + err;
+        message = lang::text("MODS_DOLPHIN_SAVE_UNUSABLE", {err});
         return false;
     }
     const fs::path path = u8p(cardImagePath(0));
@@ -464,7 +473,7 @@ bool importSave(const DolphinSave& save, std::string& message) {
         card::format(out, ticks);
     }
     if (!card::putFile(out, save.gci, err)) {
-        message = "Could not put the save on Red Two's memory card: " + err;
+        message = lang::text("MODS_DOLPHIN_SAVE_NO_ROOM", {err});
         return false;
     }
     std::error_code ec;
@@ -494,38 +503,36 @@ bool importSave(const DolphinSave& save, std::string& message) {
     FILE* f = openFile(tmp, "wb");
     if (!f || fwrite(out.data(), 1, out.size(), f) != out.size()) {
         if (f) fclose(f);
-        message = "Could not write " + str(tmp);
+        message = lang::text("MODS_DOLPHIN_WRITE_FAILED", {str(tmp)});
         return false;
     }
     fclose(f);
     if (inserted) cardDetach(0);  // the running game must not write its old save back
     fs::rename(tmp, path, ec);
     if (ec) {
-        message = "Could not replace " + str(path) + ": " + ec.message();
+        message = lang::text("MODS_DOLPHIN_REPLACE_FAILED", {str(path), ec.message()});
         return false;
     }
     const auto fi = card::info(save.gci.data());
-    message = "Imported " + fi.fileName + " (saved " + save.when + ") from " + save.where + " (" + save.path + ") into " +
-              str(path) + ".";
-    if (!backup.empty()) message += " The previous card is kept as " + backup + ".";
+    message = lang::text("MODS_DOLPHIN_SAVE_IMPORTED", {fi.fileName, save.when, save.where, save.path, str(path)});
+    if (!backup.empty()) message += lang::text("MODS_DOLPHIN_BACKUP_KEPT", {backup});
     logf("mods", "%s", message.c_str());
     return true;
 }
 
 bool importCodes(const DolphinScan& scan, std::string& message) {
     if (scan.codes.empty()) {
-        message = "Dolphin has no codes for this game.";
+        message = lang::text("MODS_DOLPHIN_NO_CODES_IMPORT");
         return false;
     }
     if (codesPath().empty()) {
-        message = "No place to keep codes (automated run without R2_CODES).";
+        message = lang::text("MODS_DOLPHIN_NO_CODES_PLACE");
         return false;
     }
     mergeCodes(scan.codes);
     size_t on = 0;
     for (const auto& c : scan.codes) on += c.enabled;
-    message = std::to_string(scan.codes.size()) + " codes imported into " + codesPath() + " (" + std::to_string(on) +
-              " enabled, as in Dolphin).";
+    message = lang::text("MODS_DOLPHIN_CODES_IMPORTED", {std::to_string(scan.codes.size()), codesPath(), std::to_string(on)});
     logf("mods", "%s", message.c_str());
     return true;
 }

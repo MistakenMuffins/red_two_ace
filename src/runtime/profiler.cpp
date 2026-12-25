@@ -10,6 +10,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <dbghelp.h>
+#include <tlhelp32.h>
 #endif
 
 #include <algorithm>
@@ -22,6 +23,9 @@
 #include <vector>
 
 #include "hw/musyx_dsp.h"
+#include "lua_update.h"
+#include "profiler.h"
+#include "pacing.h"
 #include "runtime.h"
 
 namespace rt {
@@ -95,9 +99,17 @@ bool isLeafHelper(const std::string& n) {
            n.rfind("NtWait", 0) == 0 || n.rfind("ZwWait", 0) == 0 || n.rfind("WaitFor", 0) == 0 ||
            n.rfind("SleepConditionVariable", 0) == 0 || n.rfind("RtlSleepConditionVariable", 0) == 0 ||
            n.find("SRWLock") != std::string::npos || n.rfind("_NLG", 0) == 0 || n.rfind("std::_Atomic", 0) == 0 ||
-           n == "strchr" || n == "RtlRaiseStatus" || n.rfind("NtAlert", 0) == 0 ||
+           n == "strchr" || n == "memchr" || n.rfind("RtlGetFullPathName", 0) == 0 || n == "RtlRaiseStatus" || n.rfind("NtAlert", 0) == 0 ||
            // system calls (device I/O, registry, files): who made them
-           n.rfind("Nt", 0) == 0 || n.rfind("Zw", 0) == 0 || n == "DeviceIoControl";
+           n.rfind("Nt", 0) == 0 || n.rfind("Zw", 0) == 0 || n == "DeviceIoControl" ||
+           // the C runtime's file layers (fopen / ifstream -> _wsopen -> CreateFileW): who opened the file
+           n.rfind("CreateFile", 0) == 0 || n.rfind("GetFileAttributes", 0) == 0 || n == "CloseHandle" ||
+           n == "WriteFile" || n == "ReadFile" || n.find("sopen") != std::string::npos ||
+           n.find("splitpath") != std::string::npos || n.find("fsopen") != std::string::npos ||
+           n == "open" || n == "close" || n == "write" || n == "read" || n == "fopen" || n == "fclose" ||
+           n.rfind("_wfopen", 0) == 0 || n.find("__std_fs_") != std::string::npos ||
+           n.rfind("std::basic_filebuf", 0) == 0 || n.rfind("std::basic_ifstream", 0) == 0 ||
+           n.rfind("std::basic_ofstream", 0) == 0 || n.rfind("std::_Fiopen", 0) == 0;
 }
 
 std::unordered_map<u64, std::unordered_map<u64, u32>> s_callers;  // rip -> return address -> hits
@@ -161,8 +173,10 @@ void report(const std::unordered_map<u64, u32>& hits, u64 total, int secs) {
 
 // Up to n return addresses from a stopped thread's context. A bad frame (code without unwind
 // data, a stack that does not look like one) ends the walk instead of crashing.
+thread_local bool t_unwinding = false;  // (prof::unwinding)
 __declspec(noinline) void unwind(const CONTEXT& start, u64* chain, int n) {
     CONTEXT uc = start;
+    t_unwinding = true;
     __try {
         for (int d = 0; d < n; d++) {
             DWORD64 imageBase = 0;
@@ -180,6 +194,7 @@ __declspec(noinline) void unwind(const CONTEXT& start, u64* chain, int n) {
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+    t_unwinding = false;
 }
 
 // The game thread's current function and up to n - 1 callers (nothing allocated while it is
@@ -238,6 +253,80 @@ void stallReport(const std::vector<StallSample>& samples, double ms, bool ongoin
     if (ongoing) logf("stall", "  gpu: %s", gpuStateText().c_str());
 }
 
+std::vector<DWORD> otherThreads(DWORD gameThreadId) {  // the process's threads but the caller and that one
+    std::vector<DWORD> ids;
+    const DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId();
+    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return ids;
+    THREADENTRY32 te{};
+    te.dwSize = sizeof te;
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+        if (te.th32OwnerProcessID == pid && te.th32ThreadID != self && te.th32ThreadID != gameThreadId)
+            ids.push_back(te.th32ThreadID);
+    CloseHandle(snap);
+    return ids;
+}
+std::string threadName(HANDLE thread) {
+    using GetDescFn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+    static const auto getDesc =
+        reinterpret_cast<GetDescFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription"));
+    PWSTR desc = nullptr;
+    if (!getDesc || FAILED(getDesc(thread, &desc)) || !desc) return {};
+    char b[128];
+    const int n = WideCharToMultiByte(CP_UTF8, 0, desc, -1, b, sizeof b, nullptr, nullptr);
+    LocalFree(desc);
+    return n > 1 ? std::string(b, size_t(n - 1)) : std::string{};
+}
+HANDLE threadNamed(const char* want, bool logNames) {  // null: none (yet)
+    for (DWORD id : otherThreads(0)) {
+        const HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, id);
+        if (!h) continue;
+        const std::string name = threadName(h);
+        if (name == want) return h;
+        if (logNames && !name.empty()) logf("prof", "no thread \"%s\"; there is \"%s\"", want, name.c_str());
+        CloseHandle(h);
+    }
+    return nullptr;
+}
+
+// Once per stall, after 2 s: every other thread of the process with its stack, so a hang
+// shows who the game thread waits for (Aurora's FIFO processor, its render worker, the driver).
+// Each thread is stopped only while its context is read and unwound (nothing allocated then).
+void allThreadsReport(DWORD gameThreadId) {
+    const std::vector<DWORD> ids = otherThreads(gameThreadId);
+    if (ids.empty()) return;
+    struct Entry {
+        DWORD id;
+        std::string name;
+        u64 f[kStallDepth];
+    };
+    std::vector<Entry> entries;
+    entries.reserve(ids.size());
+    for (DWORD id : ids) {
+        const HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, id);
+        if (!h) continue;
+        Entry e{id, threadName(h), {}};
+        const bool sampled = sampleStack(h, e.f, kStallDepth);
+        CloseHandle(h);
+        if (sampled) entries.push_back(std::move(e));
+    }
+    std::lock_guard lock(s_symMu);
+    symInit();
+    logf("stall", "  other threads (%zu):", entries.size());
+    for (const Entry& e : entries) {
+        std::string label;
+        int shown = 0;
+        for (int i = 0; i < kStallDepth && e.f[i]; i++) {
+            const std::string& name = resolve(e.f[i]).name;
+            if (i > 0 && isLeafHelper(name)) continue;
+            if (!label.empty()) label += " <- ";
+            label += name;
+            if (++shown == 8) break;
+        }
+        logf("stall", "    %5lu %s: %s", (unsigned long)e.id, e.name.empty() ? "(unnamed)" : e.name.c_str(), label.c_str());
+    }
+}
+
 #else
 // Linux: no host stack samples (the stall is reported with its length and the level)
 std::atomic<u64> s_lastPresent{0};
@@ -245,23 +334,35 @@ std::atomic<u64> s_lastPresent{0};
 
 #ifdef _WIN32
 void stallWatchdog(HANDLE thread) {
-    constexpr u64 kStall = kTbClock / 4;        // 250 ms without a frame
+    // 250 ms without a frame; R2_SPIKE_MS=<ms> (a test switch, 20 or more) reports shorter hitches too, sampled every
+    // millisecond, so a frame-time spike shows what the game thread did meanwhile
+    static const int spikeMs = [] {
+        const char* e = getenv("R2_SPIKE_MS");
+        return e ? std::clamp(atoi(e), 20, 250) : 250;
+    }();
+    const u64 kStall = kTbClock * u64(spikeMs) / 1000;
+    const DWORD poll = spikeMs < 250 ? 2 : 20, every = spikeMs < 250 ? 1 : 5;
     constexpr u64 kInterim = 10 * kTbClock;     // a longer one is reported every 10 s meanwhile,
     constexpr u64 kFirst = 2 * kTbClock;        // the first time after 2 s (a game closed during a
                                                 // freeze of a few seconds left no trace: issue #38)
     for (;;) {
-        Sleep(20);
+        Sleep(poll);
         const u64 last = s_lastPresent.load(std::memory_order_relaxed);
         if (!last || tbNow() - last < kStall) continue;
         std::vector<StallSample> samples;
         u64 reported = last;
+        bool threadsShown = false;  // (all threads: once per stall)
         while (s_lastPresent.load(std::memory_order_relaxed) == last) {
             StallSample s{};
             if (sampleStack(thread, s.f, kStallDepth)) samples.push_back(s);
-            Sleep(5);
+            Sleep(every);
             const u64 now = tbNow();
             if (now - reported >= (reported == last ? kFirst : kInterim) && s_lastPresent.load(std::memory_order_relaxed) == last) {
                 stallReport(samples, double(now - last) * 1000.0 / double(kTbClock), true);
+                if (!threadsShown) {
+                    allThreadsReport(GetThreadId(thread));
+                    threadsShown = true;
+                }
                 samples.clear();
                 reported = now;
             }
@@ -296,10 +397,19 @@ void stallWatchdog() {
 #endif
 
 // --- the 30-second perf line ---------------------------------------------------------------
+// R2_PERF_WINDOW=<seconds> (tools\bench.ps1: 10) changes its length. "1% low" is the frame rate of the slowest 1% of
+// the window's frames (its 99th percentile frame interval); "game thread" is the time it did not wait, a frame.
 struct PerfWindow {
     u64 start = 0, last = 0, frames = 0, slow = 0, longest = 0, draws = 0, idleAtStart = 0, present = 0;
+    double luaAtStart = 0;
+    std::vector<u32> intervals;  // (time base ticks, one a frame)
 };
 PerfWindow s_perf;
+const u64 kPerfWindowSecs = [] {
+    const char* e = getenv("R2_PERF_WINDOW");
+    const int s = e ? atoi(e) : 0;
+    return u64(s >= 2 ? s : 30);
+}();
 
 }  // namespace
 
@@ -323,42 +433,67 @@ void diagFramePresented(u32 draws, u64 presentTb) {
     const u64 now = tbNow();
     s_lastPresent.store(now, std::memory_order_relaxed);
     PerfWindow& w = s_perf;
-    if (!w.start) {
+    const auto begin = [&] {
+        w = PerfWindow{};
         w.start = w.last = now;
         w.idleAtStart = g_idleTb;
-        return;
-    }
+        w.luaAtStart = lua::update::totalSeconds();
+    };
+    if (!w.start) return begin();
     const u64 interval = now - w.last, period = u64(double(kTbClock) / viRate());
     w.last = now;
     w.frames++;
     if (interval > period + period / 2) w.slow++;
     w.longest = std::max(w.longest, interval);
+    w.intervals.push_back(u32(std::min<u64>(interval, 0xFFFFFFFFu)));
     w.draws += draws;
     w.present += presentTb;
-    if (now - w.start < 30 * kTbClock) return;
+    // (R2_PERF_SECS=<s>: tests, a line that often)
+    static const u64 every = getenv("R2_PERF_SECS") ? std::max(u64(atoi(getenv("R2_PERF_SECS"))), u64(1)) : kPerfWindowSecs;
+    if (now - w.start < every * kTbClock) return;
     const double secs = double(now - w.start) / double(kTbClock);
-    const double busy = 100.0 * (1.0 - double(g_idleTb - w.idleAtStart) / double(now - w.start));
-    logf("perf", "%.0f s: %.1f fps at %.0f Hz, %llu frames over %.1f ms, longest %.0f ms, %llu draws/frame, game thread "
-                 "busy %.0f%% (presenting %.1f ms/frame), level %s, %s",
-         secs, double(w.frames) / secs, viRate(), (unsigned long long)w.slow, 1500.0 / viRate(),
-         double(w.longest) * 1000.0 / double(kTbClock), (unsigned long long)(w.draws / std::max<u64>(w.frames, 1)),
-         std::clamp(busy, 0.0, 100.0), double(w.present) * 1000.0 / double(kTbClock) / double(std::max<u64>(w.frames, 1)),
-         levelName().c_str(), audio::perfText().c_str());
-    w = PerfWindow{};
-    w.start = w.last = now;
-    w.idleAtStart = g_idleTb;
+    const double frames = double(std::max<u64>(w.frames, 1));
+    const double busy = std::clamp(100.0 * (1.0 - double(g_idleTb - w.idleAtStart) / double(now - w.start)), 0.0, 100.0);
+    const size_t p99 = w.intervals.size() * 99 / 100;
+    std::nth_element(w.intervals.begin(), w.intervals.begin() + p99, w.intervals.end());
+    const double low = double(kTbClock) / double(std::max<u32>(w.intervals[p99], 1));
+    const double luaMs = (lua::update::totalSeconds() - w.luaAtStart) * 1000.0 / frames;
+    logf("perf", "%.0f s: %.1f fps at %.0f Hz, 1%% low %.1f fps, %llu frames over %.1f ms, longest %.0f ms, %llu "
+                 "draws/frame, game thread busy %.0f%% (%.2f ms/frame, Lua %.2f ms/frame, presenting %.1f ms/frame)%s, "
+                 "level %s, %s",
+         secs, double(w.frames) / secs, viRate(), low, (unsigned long long)w.slow, 1500.0 / viRate(),
+         double(w.longest) * 1000.0 / double(kTbClock), (unsigned long long)(double(w.draws) / frames), busy,
+         busy * 10.0 * secs / frames, luaMs, double(w.present) * 1000.0 / double(kTbClock) / frames, pacing::perfText().c_str(), levelName().c_str(),
+         audio::perfText().c_str());
+    begin();
+}
+
+void profilerNameThread(const char* name) {
+#ifdef _WIN32
+    using SetDescFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+    static const auto setDesc =
+        reinterpret_cast<SetDescFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"));
+    if (setDesc) setDesc(GetCurrentThread(), std::wstring(name, name + strlen(name)).c_str());
+#else
+    (void)name;  // PORT: gx_bridge.cpp names its thread itself (pthread_setname_np)
+#endif
 }
 
 void profilerStart() {
-    const char* env = getenv("R2_PROFILE");
+    const char *env = getenv("R2_PROFILE"), *which = getenv("R2_PROFILE_THREAD");
     if (!env || !*env) return;
 #ifndef _WIN32
     logf("prof", "R2_PROFILE: the sampling profiler is Windows-only");
     return;
 #else
     const int secs = atoi(env) > 0 ? atoi(env) : 5;
-    HANDLE target = gameThreadHandle();
-    std::thread([target, secs] {
+    HANDLE target = which && *which ? nullptr : gameThreadHandle();
+    std::thread([target, secs, which]() mutable {
+        for (int tries = 0; !target; tries++) {  // (the graphics threads start a little later)
+            Sleep(500);
+            target = threadNamed(which, tries == 40);
+            if (tries == 40 && !target) return;
+        }
         {
             std::lock_guard lock(s_symMu);
             symInit();
@@ -386,8 +521,14 @@ void profilerStart() {
             }
         }
     }).detach();
-    logf("prof", "sampling every 1 ms, report every %d s", secs);
+    logf("prof", "sampling the %s every 1 ms, report every %d s", which && *which ? which : "game thread", secs);
 #endif
 }
+
+#ifdef _WIN32
+namespace prof {
+bool unwinding() { return t_unwinding; }
+}  // namespace prof
+#endif
 
 }  // namespace rt

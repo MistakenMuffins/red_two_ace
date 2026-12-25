@@ -18,6 +18,7 @@
 
 #include "../runtime.h"
 #include "gx_bridge.h"
+#include "../lang.h"
 
 namespace rt::gfx {
 namespace {
@@ -233,7 +234,7 @@ void touchDraw() {
     button(B, red);
     for (int i : {X, Y, Z, L, R, Start, DUp, DDown, DLeft, DRight, MenuBtn}) button(i, white);
     for (int i : {A, B, X, Y, Z, L, R}) label(l.c[i], kLabels[i], l.c[i].r * 0.95f, IM_COL32(255, 255, 255, 200));
-    label(l.c[Start], "START", l.c[Start].r * 0.55f, IM_COL32(255, 255, 255, 200));
+    label(l.c[Start], lang::text("TOUCH_START").c_str(), l.c[Start].r * 0.55f, IM_COL32(255, 255, 255, 200));
     // d-pad arrows, the menu's three lines
     for (int i : {DUp, DDown, DLeft, DRight}) {
         const Circle& c = l.c[i];

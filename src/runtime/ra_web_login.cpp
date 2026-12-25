@@ -36,6 +36,7 @@
 #include <string>
 #include <thread>
 
+#include "lang.h"
 #include "runtime.h"
 #include "settings.h"
 
@@ -70,6 +71,8 @@ std::string s_user, s_pass;
 WebState s_state = WebState::Waiting;
 std::string s_text;
 Clock::time_point s_okAt{};
+// the page and the answers in the chosen language (made on the game's thread when the page opens)
+std::string s_page, s_tooLong, s_typeBoth, s_already, s_signingIn;
 
 void wipe(std::string& s) {
     std::fill(s.begin(), s.end(), '\0');
@@ -120,8 +123,8 @@ std::string formValue(const std::string& body, const std::string& key) {
 }
 
 const char* const kPage = R"html(<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Red Two - RetroAchievements sign-in</title>
+<html lang="{{=LANG}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{RA_WEB_PAGE_TITLE}}</title>
 <style>
 :root{color-scheme:dark}
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
@@ -143,28 +146,27 @@ button:disabled{opacity:.5;cursor:default}
 .err{color:#ff9628}.ok{color:#ffd646}
 .note{margin-top:18px;font-size:12px;color:#8ea2bf;line-height:1.5}
 </style></head><body><div class="panel">
-<h1>RED TWO</h1><div class="sub">RETROACHIEVEMENTS SIGN-IN</div>
+<h1>RED TWO</h1><div class="sub">{{RA_WEB_HEADING}}</div>
 <form id="f">
-<label for="u">USER NAME</label><input id="u" name="username" autocomplete="username" required autofocus>
-<label for="p">PASSWORD</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-<button id="b" type="submit">LOG IN</button></form>
+<label for="u">{{RA_WEB_USER_NAME}}</label><input id="u" name="username" autocomplete="username" required autofocus>
+<label for="p">{{RA_WEB_PASSWORD}}</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+<button id="b" type="submit">{{RA_WEB_LOG_IN}}</button></form>
 <div id="m" class="msg"></div>
-<div class="note">Red Two sends your user name and password to retroachievements.org once and keeps only the
-login token it gets back. This page comes from Red Two on your own computer and closes down after you sign in.</div>
+<div class="note">{{RA_WEB_NOTE}}</div>
 </div><script>
 const base=location.pathname.replace(/\/$/,'');
 const f=document.getElementById('f'),m=document.getElementById('m'),b=document.getElementById('b');
 function show(t,c){m.textContent=t;m.className='msg '+(c||'');}
-const gone='Red Two is not answering. Is it still running? Open this page again from its ACHIEVEMENTS tab.';
+const gone={{js:RA_WEB_GONE}},signing={{js:RA_WEB_SIGNING_IN}};
 async function poll(){
  try{const r=await fetch(base+'/status',{cache:'no-store'});const s=await r.json();
-  if(s.state==='busy'){b.disabled=true;show('Signing in...');setTimeout(poll,500);return;}
+  if(s.state==='busy'){b.disabled=true;show(signing);setTimeout(poll,500);return;}
   if(s.state==='ok'){f.style.display='none';show(s.message,'ok');return;}
   b.disabled=false;if(s.state==='failed')show(s.message,'err');
  }catch(e){b.disabled=false;show(gone,'err');}
 }
 f.addEventListener('submit',async e=>{
- e.preventDefault();b.disabled=true;show('Signing in...');
+ e.preventDefault();b.disabled=true;show(signing);
  try{const r=await fetch(base+'/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
    body:new URLSearchParams(new FormData(f)).toString()});
   const s=await r.json();if(!r.ok){b.disabled=false;show(s.message,'err');return;}poll();
@@ -252,7 +254,11 @@ void handle(Sock c) {
     const std::string root = "/" + s_secret;
     if (path == root || path == root + "/") {
         if (method != "GET") return respond(c, 405, "text/plain; charset=utf-8", "Method Not Allowed");
-        return respond(c, 200, "text/html; charset=utf-8", kPage);
+        {
+            std::lock_guard lk(s_mu);
+            const std::string page = s_page;
+            return respond(c, 200, "text/html; charset=utf-8", page);
+        }
     }
     if (path == root + "/status") {
         std::lock_guard lk(s_mu);
@@ -264,7 +270,14 @@ void handle(Sock c) {
         if (method != "POST") return respond(c, 405, "text/plain; charset=utf-8", "Method Not Allowed");
         if (!origin.empty() && origin != "http://127.0.0.1:" + port && origin != "http://localhost:" + port)
             return respond(c, 403, "text/plain; charset=utf-8", "Forbidden");
-        if (contentLength > 4096) return respondJson(c, 400, "failed", "That is too long for a user name and password.");
+        if (contentLength > 4096) {
+            std::string why;
+            {
+                std::lock_guard lk(s_mu);
+                why = s_tooLong;
+            }
+            return respondJson(c, 400, "failed", why);
+        }
         std::string body = req.substr(headEnd + 4);
         while (body.size() < contentLength) {
             const int n = recv(c, buf, sizeof buf, 0);
@@ -276,21 +289,31 @@ void handle(Sock c) {
         wipe(req);
         if (user.empty() || pass.empty()) {
             wipe(pass);
-            return respondJson(c, 400, "failed", "Type your user name and password.");
+            std::string why;
+            {
+                std::lock_guard lk(s_mu);
+                why = s_typeBoth;
+            }
+            return respondJson(c, 400, "failed", why);
         }
+        std::string answer;
+        bool taken = false;
         {
             std::lock_guard lk(s_mu);
             if (s_pending || s_state == WebState::Busy) {
                 wipe(pass);
-                return respondJson(c, 409, "busy", "Signing in already...");
+                answer = s_already;
+            } else {
+                taken = true;
+                s_user = std::move(user);
+                s_pass = std::move(pass);
+                s_pending = true;
+                s_state = WebState::Busy;
+                s_text = s_signingIn;
+                answer = s_signingIn;
             }
-            s_user = std::move(user);
-            s_pass = std::move(pass);
-            s_pending = true;
-            s_state = WebState::Busy;
-            s_text = "Signing in...";
         }
-        return respondJson(c, 202, "busy", "Signing in...");
+        return respondJson(c, taken ? 202 : 409, "busy", answer);
     }
     respond(c, 404, "text/plain; charset=utf-8", "Not Found");
 }
@@ -326,6 +349,50 @@ void serve(Sock ls) {
 
 }  // namespace
 
+// A page template's texts in the chosen language: {{KEY}} = the menus\text key, HTML-escaped; {{KEY|html}} = the
+// same with its %1 replaced by the HTML after "|" (a link); {{js:KEY}} = the key's text as a JavaScript string
+// literal; {{=LANG}} = the language's code. (Also the phone login page, ra_phone.cpp.)
+std::string pageWithTexts(const char* tmpl) {
+    const std::string t = tmpl;
+    std::string out;
+    size_t pos = 0;
+    for (size_t at; (at = t.find("{{", pos)) != std::string::npos;) {
+        const size_t end = t.find("}}", at + 2);
+        if (end == std::string::npos) break;
+        out.append(t, pos, at - pos);
+        const std::string name = t.substr(at + 2, end - at - 2);
+        pos = end + 2;
+        if (name == "=LANG") {
+            out += lang::code();
+        } else if (name.rfind("js:", 0) == 0) {
+            out += '"';
+            for (const char c : lang::text(name.substr(3))) {
+                if (c == '"' || c == '\\') out += '\\', out += c;
+                else if (c == '<') out += "\\u003c";
+                else if (c == '\n') out += "\\n";
+                else if (static_cast<unsigned char>(c) >= 0x20) out += c;
+            }
+            out += '"';
+        } else {
+            const size_t bar = name.find('|');
+            std::string html;
+            for (const char c : lang::text(name.substr(0, bar))) {
+                if (c == '&') html += "&amp;";
+                else if (c == '<') html += "&lt;";
+                else if (c == '>') html += "&gt;";
+                else if (c == '"') html += "&quot;";
+                else if (c == '\n') html += "<br>";
+                else html += c;
+            }
+            if (bar != std::string::npos)
+                if (const size_t mark = html.find("%1"); mark != std::string::npos) html.replace(mark, 2, name.substr(bar + 1));
+            out += html;
+        }
+    }
+    out.append(t, pos, std::string::npos);
+    return out;
+}
+
 bool webLoginStart(std::string& url, std::string& error) {
     if (s_running.load()) {
         url = "http://127.0.0.1:" + std::to_string(s_port) + "/" + s_secret;
@@ -338,13 +405,13 @@ bool webLoginStart(std::string& url, std::string& error) {
         return WSAStartup(MAKEWORD(2, 2), &d) == 0;
     }();
     if (!wsa) {
-        error = "Could not open the sign-in page (no network support).";
+        error = lang::text("RA_WEB_NO_NETWORK");
         return false;
     }
 #endif
     const Sock ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (ls == kNoSock) {
-        error = "Could not open the sign-in page (no socket).";
+        error = lang::text("RA_WEB_NO_SOCKET");
         return false;
     }
     sockaddr_in a{};
@@ -355,7 +422,7 @@ bool webLoginStart(std::string& url, std::string& error) {
     if (bind(ls, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || listen(ls, 8) != 0 ||
         getsockname(ls, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
         closeSock(ls);
-        error = "Could not open the sign-in page (no free port on this computer).";
+        error = lang::text("RA_WEB_NO_PORT");
         return false;
     }
     std::random_device rd;
@@ -365,6 +432,11 @@ bool webLoginStart(std::string& url, std::string& error) {
         std::lock_guard lk(s_mu);
         s_secret = secret;
         s_port = ntohs(a.sin_port);
+        s_page = pageWithTexts(kPage);
+        s_tooLong = lang::text("RA_WEB_TOO_LONG");
+        s_typeBoth = lang::text("RA_WEB_TYPE_BOTH");
+        s_already = lang::text("RA_WEB_ALREADY");
+        s_signingIn = lang::text("RA_WEB_SIGNING_IN");
         s_state = WebState::Waiting;
         s_text.clear();
         s_pending = false;

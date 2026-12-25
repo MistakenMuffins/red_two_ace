@@ -6,6 +6,10 @@
 #   idle    head of a spin-wait loop: its back-edge blocks the host thread until an event
 #           is due instead of spinning (the loop can only end through an interrupt)
 #   nopoll  loop head whose back-edges take no interrupts (the loop sleeps; see below)
+#   restores  the function leaves r1, r2, r13-r31, f14-f31 and cr2-cr4 as its callers had them, though
+#           the recompiler cannot prove it (src/recompiler/flow.cpp; build/<...>/gen/<ID>/functions.txt
+#           lists the ones it cannot): callers then keep them in locals across the call
+#   wrap    wrapEnter / wrapLeave (src/runtime) around the function (or its hle hook); see custom missions below
 
 # OS context switching runs on host fibers (src/runtime/threads.cpp)
 savectx OSSaveContext
@@ -50,11 +54,44 @@ hle     MovieEndDraw
 hle     CardCheckSlot
 # Cheats (settings): infinite lives, invincibility (the player's craft is never destroyed)
 hle     LoseLife
+# Retry mission (the menu): this attempt's start point back when mission mode starts again
+hle     MissionStart
+hle     StatsTick
+hle     PlayerCreate
+hle     CraftManagerClose
+hle     CraftSetup
+hle     CraftDraw
+hle     HudCraftSymbols
+hle     HudCraftSymbolsDrop
+hle     StatsObjectDestroyed
+hle     HitObject
+hle     HitObjectId
+hle     MuzzleFlash
+hle     MissionLoop
+hle     CraftAtEdge
+hle     LevelObjectSpawn
 hle     CraftDestroy
 hle     WeaponInit
+# The Y-wing's bomb weapon on a craft with no secondary (bomb_bay.cpp, 2026-12-15 the TIE bomber)
+hle     TieFireLasers
+hle     CraftBombViewDefault
+hle     YWingBombDropPoint
+hle     YWingBombDropSound
+hle     WeaponsIfaceReset
+hle     CraftSecondaryCountDefault
+hle     TieWeaponSlot
+hle     CraftChargeDefault
+hle     TieDrawWeapons
+hle     TieWeaponsOn
+hle     TieWeaponsOff
+# A player craft file's CameraChase / CameraCockpit on the TIE fighter's views (src/runtime/craft_variant.cpp)
+hle     TieCamCockpitSetup
+hle     TieCamChaseSetup
 hle     WeaponUpdate
 # Skippable cutscenes: the game's own skip (A, scenes seen before) starts the port's skip too
 hle     SceneSkipAllowed
+# Cutscene voice lines finish: the scene holds its last frame while one is on (src/runtime/scene_voice_hold.cpp)
+hle     ScenePlayerUpdate
 hle     CameraSetup
 # Widescreen: CameraSetup's horizontal fov stops at 90 degrees (the cockpit's terrain at 2.13:1)
 hle     CameraHFovAtan
@@ -65,6 +102,16 @@ hle     MTXPerspective
 hle     TargetingPass
 # Widescreen: the flight reticle is 2D quads at the aim point projected with the (wide) camera
 hle     ReticleDraw
+# Let voice lines finish: a scene starting leaves the line being spoken alone
+hle     SceneStart
+hle     SceneEnd
+hle     VoiceStopAll
+hle     VoiceStopCategory
+hle     VoiceUpdate
+hle     VoiceShutdown
+# Free crosshair (mouse aiming): the player's shots go toward it
+hle     BoltFire
+hle     TorpedoFire
 # Widescreen: cutscene movies (quads in the 3D scene sized for the game's view) fill the screen
 hle     CutsceneVideoDraw
 # Widescreen: the terrain's span array is sized for the 4:3 view; wider views overflowed it.
@@ -76,10 +123,38 @@ hle     HeapFree
 hle     HeapAllocFrom
 # Widescreen: the heightmap terrain's (Hoth) span table and the arrays laid out after it, by row count
 hle     TerrainRows
+# Custom levels' view distance (far clip; level.json "view_distance"): the terrain tables above are sized from it
+hle     FarPlane
+# Per-frame model matrix buffer (src/runtime/hle_game.cpp): custom levels get 4x the level's size, so busy maps
+# (several Star Destroyers in view) don't run out and drop the sky and everything drawn after it
+hle     FrameScratchSize
+# Custom levels on a Death Star style host (l01...): the patch terrain's cell budget, so the surface reaches the view distance
+hle     PatchTerrainParamsLoad
+# The patch terrain links a cell into its bucket before its budget check: past the budget that wrote one record past
+# the cell list into the next heap block's header (HEAP BROKEN "00000700" at start-up on wide screens). BUGS 2.182
+hle     PatchTerrainAddCell
+# Custom levels: the per-frame model queue (the Death Star's far surface cells dropped out as holes)
+hle     ModelQueueInit
 hle     HeightTerrainSpans
 hle     HeightTerrainTiles
+# Custom levels draw their own ground (terrain.cpp): the game's heightmap tile draws are skipped there
+hle     HeightTerrainDraw
+# ...and build the walk and level vertices our ground skips only when a decal reads them (terrain.cpp)
+hle     HeightTerrainDecalDraw
+hle     HeightTerrainDecalCell
+hle     HeightTerrainWaterDraw
+# A terrain ray with a NaN / infinite number hits nothing instead of walking the cells forever (model_collision.cpp, 4.j3)
+hle     HeightTerrainRayWalk
+hle     GroundMorphOffset  # ground objects' LOD morph offset: 0 over our ground (terrain.cpp)
 # Cheat: perfect mission stats (the results record the screen and the medal use)
 hle     MissionResults
+# Medal progress: the medals' requirements, kept when the front end loads them
+hle     FrontEndInit
+# Online co-op: MULTIPLAYER on the title screen, and its own screens (OPTIONS' picture) (coop_menu.cpp)
+hle     TitleSetup
+hle     TitleInput
+hle     OptionsSetup
+hle     OptionsInput
 # The game's own dither (a screen-space texture sized for 640x480): a coarse grid at higher resolutions
 hle     DitherStrength
 # Prisons of the Maw: the two dialogue gates before the force field reach the sky (the user flew over one)
@@ -90,3 +165,495 @@ hle     MawShieldPanelHit
 hle     CraftMask
 hle     AllMissionsMedal
 hle     MissionMedal
+
+# Hand-written SDK code the recompiler cannot prove (the callers of these are hundreds of functions)
+restores 8000A3D4   # calls a runtime module with its own r2, and loads r2 back from a global
+restores 800296C8   # waits for the L2 cache, testing with cr2
+restores 8002C780   # OSResetSystem's halves (the frame is made in one, undone in the other)
+restores 8002C7AC
+restores 8004E16C   # MetroTRK: only with a debugger attached
+# The debug overlay (src/runtime/debug_overlay.cpp, F3): observers only, the game's code runs
+# unchanged - mission script runs, voice lines, the stats' object counts
+hle     ScriptRun
+hle     VoiceEnqueue
+# Voice lines for Lua (src/runtime/lua_voice.cpp, subtitles): which line VoiceUpdate starts
+hle     VoiceStart
+hle     SfxPlay
+hle     SoundPlay
+hle     SoundPlayAt
+# Looped sounds starting (engines, AI loops, hangars): events.on("sfx") (sfx_event.cpp), the debug overlay
+hle     SoundEmitterStart
+# World sounds silent in a custom level's edit mode (play_mode.cpp): MusyX 3D emitter start / update at volume 0
+hle     SndEmitterAddEx
+hle     SndEmitterUpdate
+hle     MusicSet
+hle     MusicQueue
+hle     StatsObjectAdded
+# (hle StatsObjectDestroyed: in upstream's online co-op list above; coop.cpp's hook calls chain::statsObjectDestroyed, hook_chain.h)
+# Friendly fire (debug overlay setting): the player's shots also harm the player's own side
+hle     ObjectDamage
+hle     CraftHitIgnored
+# An ion-stunned capital ship keeps its facing (no tumble; object_track.cpp, 2026-12-22)
+hle     AiStunnedUpdate
+# Enemies aim at a capital ship's hull, not its empty middle (object_track.cpp, 2026-12-22)
+hle     ObjectAimPoint
+# world.set_min_health (objective cards' MUST SURVIVE): every hit an object gets goes through HitObject to its class's
+# Damage (vt +0x18), so a floor holds for classes that never call ObjectDamage (the Hoth cannon) (object_track.cpp, 2026-12-19)
+# (hle HitObject: in upstream's online co-op list above; coop.cpp's hook calls chain::hitObject, hook_chain.h)
+# An AT-PT killed by a hit with no collision record (world.damage, blasts: ObjectDamageByHandle?) gets one for its death
+# effect (src/runtime/object_track.cpp)
+hle     AtptDeathEffect
+# A muted custom entity host (an AT-PT under a tank skin) takes no foot steps: no step sound, no dust (object_track.cpp)
+hle     AtptFootStep
+# Auto aim (settings auto_aim, hle_game.cpp): off = the player's lasers fly where the craft points
+hle     LaserAutoAim
+# Lua mods in the front-end menus (src/runtime/lua_menu.cpp): every screen's Enter and Update is
+# called through __ptmf_scall; the hook adds the mods' items and screens there
+hle     PtmfScall
+# Lua mods in the pause menu (src/runtime/lua_pause.cpp): the mods' rows on its first page and their
+# own pages, built by the game's PauseMenuBuild; a press on a mod's row is the mod's
+hle     PauseMenuBuild
+hle     PauseMenuUpdate
+hle     PauseInputDown
+hle     PauseInputUp
+hle     PauseInputAccept
+hle     PauseInputLeft
+hle     PauseInputRight
+# The level's liquid plane (src/runtime/liquid.cpp, terrain.get_liquid / set_liquid): its own values kept, style swaps;
+# the splash models' colour (WaterFxDraw sets it through MeshColourSet: splash_color)
+hle     LiquidSurfaceCreate
+hle     WaterFxDraw
+hle     MeshColourSet
+# Riders of the game's path records (src/runtime/route.cpp): the "route_event" event
+hle     PathRunEvent
+# A mod's model as the pause menu's emblem (src/runtime/pause_emblem.cpp, pause.set_emblem): ours made after the
+# game's open, our pack unloaded after its close
+hle     PauseMenuOpen
+hle     PauseMenuClose
+# Custom levels' own pause screen objectives (src/runtime/custom_level.cpp, 2026-12-11)
+hle     PauseObjectivesLoad
+# Sound with no memory limit (src/runtime/sound_memory.cpp): every sound project, group and song is
+# loaded at boot and stays loaded; samples go to the sample memory above the game's 16 MiB of ARAM;
+# the level and Music Hall sound loads / unloads have nothing left to do
+hle     SoundSystemInit
+hle     LevelSoundLoad
+hle     MusicHallLoad
+hle     MusicHallUnload
+# the game's own song requests only reach the songs its own loading would have loaded (SongStart -1)
+hle     SongStart
+hle     AramStoreData
+hle     AramRemoveData
+# The parked player (src/runtime/camera_api.cpp, used by hle_game.cpp): while the camera API has the view
+# the player's craft is frozen (no update), takes no damage and can be hidden (no draw)
+hle     PlayerCraftUpdate
+hle     PlayerCraftDamage
+# (hle CraftDraw: in upstream's online co-op list above; coop.cpp's hook calls chain::craftDraw, hook_chain.h)
+# Enemy fire rate cheats (src/runtime/cheats.cpp): every AI gun's countdown (+0xA8) runs faster or
+# slower by the owner's group (fighters, surface guns, capital ships, walkers), enemies only
+hle     AiGunUpdate
+# Capital ships kept when killed, for a Lua mod to finish (world.set_keep_on_death, lua_player.cpp): their shared Killed
+hle     CapitalShipKilled
+# Crash and collision events (src/runtime/collide_events.cpp, API 2.5): your craft hitting the ground / water /
+# an object (PLAYERcraft::Collide?, vt +0x28C) and an AI craft's move running into something -> "player_collide" / "object_crash"
+hle     PlayerCraftCollide
+hle     AiMoveCollide
+# TIE wreckage stays in space battles (src/runtime/space_debris.cpp): OBJtieWingDebris::Update
+hle     TieWingDebrisUpdate
+# A custom ship on a TIE (src/runtime/entity_skins.cpp) does not come apart in TIE pieces: OBJtie*::BreakApart
+hle     OBJtie_BreakApart
+# Winged AI craft (X-wing, B-wing, Lambda) as custom cutscene puppets keep their wing pose (src/runtime/hle_game.cpp,
+# 2026-12-18): AiGenericMovingFiringObjectWithWings+::CutsceneUpdate and OBJbWing::CutsceneUpdate
+hle     WingedCraftCutsceneUpdate
+hle     BWingCutsceneUpdate
+hle     AiGunFire
+# Custom entity models (src/runtime/entity_skins.cpp): a skinned object's shots leave its skin's _muzzle nodes
+hle     AiGunAimFix
+# Held spawns (src/runtime/world_spawn.cpp, 2026-12-03: an object does nothing until Lua gives it an action):
+# a held object's AI laser bolts aren't fired (AI fighters' lasers don't go through AiGunFire), unless Lua asked
+hle     AiLaserBoltFire
+# The model guard (src/runtime/world_spawn.cpp): while world.spawn makes an object, a model its code asks for that
+# isn't loaded gets a loaded stand-in (no garbage read, no crash); the spawn is made again with the real one
+hle     ModelCreate
+# No out of bounds cheat (src/runtime/cheats.cpp no_bounds): the level's bounds box is off for the check, no turn back
+# (hle CraftAtEdge: in upstream's online co-op list above; coop.cpp's hook calls chain::craftAtEdge, hook_chain.h)
+# Zone flight ceilings (src/runtime/flight_ceiling.cpp, player.set_ceiling): the game's own ceiling pull, at a height Lua sets
+hle     CraftAltitudeLimit
+hle     CraftMaxAltitude
+hle     SnowspeederMaxAltitude
+# The snowspeeder's boost (objects.cpp boostUpdate): up to its file's BoostMultiplier (the V-wing: 3, the game's 1.5)
+hle     SnowspeederBoostUpdate
+# Laser speed (src/runtime/cheats.cpp laserBoltFire): a player craft sped up (ship_speed, object stat files' MaxSpeed)
+# fires faster bolts, and never slower than itself, so they don't come out behind it
+# Debug loggers (src/runtime/debug_loggers.cpp, switches in engine_scripts\log.json): shots into the ground / water
+# counted (world_hits, bug H)
+hle     WorldHitEffect
+# Missiles chase enemies only (src/runtime/hle_game.cpp, settings fix_missile_targets; To DO 12-15 D): a homing
+# missile's own-side or neutral target is dropped each frame of its flight; logged by missile_targets
+hle     HomingTargetTrack
+# Mouse aim levelling (src/runtime/mouse_flight.cpp levelEase): the game's roll back to level eases in when mouse aim
+# lets go of the stick to level the craft
+hle     CraftAutoRollRate
+# Pinned objects (src/runtime/world_spawn.cpp, world.pin): put back on their spot after each object list update,
+# so walkers that follow a mission path stay put (the Hangar)
+hle     ObjectListUpdate
+# Asleep objects (world.freeze, world.spawn frozen, the editor's Frozen) are still drawn: their flag 0x10 is lifted
+# for the draw (src/runtime/world_spawn.cpp; the level editor places objects asleep)
+hle     ObjectListDraw
+# The swappable sky (src/runtime/sky.cpp): OBJsky::Draw draws the game's sky, nothing (sky.set("none")) or a
+# sky added by the skybox code; custom levels pick theirs in level.json ("sky")
+hle     SkyDraw
+# Another level's sky (src/runtime/game_sky.cpp): its OBJsky::Update runs with that level's mission and part
+hle     SkyUpdate
+# Weather in custom levels (src/runtime/weather.cpp): rain, snow and fog banks drawn in each world pass, after the
+# models, before the effects, the cockpit and the HUD
+hle     SprayParticlesDraw
+# The mod pause (lua_play.cpp, game.pause): the game's own pause dim, drawn after the frame for a mod's pause too
+hle     PauseScreenFade
+# Wingman defend (src/runtime/wingman_cmd.cpp, wingmen.defend): a defending wingman flies round its anchor instead
+# of to its slot beside the player (order 1 stays, so missions still see formed-up wingmen)
+hle     AiWingmanFollowPlayer
+hle     WingmanTagTargetGroups
+# More than two wingmen (src/runtime/wingmen_ext.cpp): extras beside the manager's two slots get the game's
+# orders, attack targets and aim help; only slot wingmen change the count when they go
+hle     WingmanRegister
+hle     WingmanUnregister
+hle     WingmenApplyOrder
+hle     WingmenAttackTag
+hle     WingmanAimAtTarget
+# Empty custom level hosts (src/runtime/custom_level.cpp emptyHost): the host level spawns none of its own records
+# (ScriptRun, hooked above for the overlay, also runs none of its scripts then)
+hle     LevelSpawnUpdate
+# Every object the game registers (src/runtime/custom_level.cpp): world.spawn notes play-test leftovers
+hle     ObjectRegister
+# Other levels' models (src/runtime/level_assets.cpp, world.spawn): donor packs are unloaded after the game deleted
+# the old level's objects
+hle     LevelUnload
+# The model registry's free list ends one entry late (src/runtime/level_assets.cpp, BUGS-AND-FIXES 4.j1): ended at
+# its real last entry after the game builds it
+hle     opkgInit
+# Texture pools without the game's 32 slots (src/runtime/level_assets.cpp, 2026-12-05): the only four
+# functions that touch the pool table, moved to a 512-slot table in the heap extension
+hle     TexPoolsInit
+hle     TexPoolRegister
+hle     TexPoolUnregister
+hle     TexPoolFindHash
+# Object slots (src/runtime/level_assets.cpp, 2026-12-05 "unlimited items"): the game's object system is sized
+# at level start for 512 objects (1000 in level 22); engine_scripts\spawn.json max_objects raises it
+hle     ObjectSystemInit
+# The camera rig (src/runtime/camera_rig.cpp): our own fixed view in the game's camera (editor camera, Lua
+# camera.free). CameraUpdate writes our pose into the wanted view first; CameraPushView keeps the game's own
+# view changes (cockpit, death, cutscenes) for later while the rig holds the camera
+hle     CameraUpdate
+hle     CameraPushView
+# Custom levels with no player craft (src/runtime/play_mode.cpp): in edit mode PlayerCreate makes no craft
+# (level.play makes it later), and the per-frame code that reads the craft unchecked is skipped meanwhile
+# (hle PlayerCreate: in upstream's online co-op list above; coop.cpp's hook calls chain::playerCreate, hook_chain.h)
+hle     HudUpdate
+hle     HudDraw
+hle     WingmenUpdate
+hle     TargetingViewSetup
+# (hle StatsTick: in upstream's online co-op list above; coop.cpp's hook calls chain::statsTick, hook_chain.h)
+hle     PlayerCraftOverlayDraw
+hle     PauseMenuOptionStep
+# hud.radar(false) also drops the radar's frame (play_mode.cpp; 2026-12-06: the height graph went, the frame stayed)
+hle     RadarFrameDraw
+# hud.cockpit_only (play_mode.cpp; Rogue Elites, 2026-12-06): HudDraw's other parts, skipped outside the cockpit
+hle     HudPartADraw
+hle     HudPartBDraw
+hle     HudPartCDraw
+hle     PlayerCraftLoadUpdate
+# Graphics settings file (src/runtime/gfx_settings.cpp, graphics.json next to the exe): model LOD distances and
+# ground decoration draw distance, scaled
+hle     ModelLodSelect
+hle     GroundPropsDrawItems
+# A custom level's canopy over its trees only (src/runtime/trees.cpp, thread "Decode Empire side, superlaser and Yavin trees")
+hle     CanopyGridRow
+# Menu ship cards in widescreen (src/runtime/lua_menu.cpp, thread "Fix new bugs"): the card's draw bracketed so the
+# bridge never repeats its pieces as background tiles (the menu B-wing's extra arm)
+hle     OBJfrontendFlashyDraw
+# Menu holograms under the menu's video (src/runtime/lua_menu.cpp, thread "Add wireframe menu models mod"): a marker
+# before the video's draw, where the bridge draws the backdrop looks that came after it the frame before
+hle     MovieDraw
+# Effect pools (src/runtime/gfx_settings.cpp, thread "Raise effect pool and bolt cap limits"): the level's effect
+# budget row times graphics.json effect_limits for the pools' setup (also a custom-mission wrap below)
+hle     EffectsSystemInit
+# Space debris field reach (src/runtime/gfx_settings.cpp, thread "Fix debris field pop-in on big screens"): the field's
+# cell size and draw fades times graphics.json debris_field_range, written as each field is made
+hle     DebrisFieldInit
+hle     DebrisFieldDraw
+hle     ModelMeshDrawMtx
+hle     DebrisFieldAllocCells
+# The far dots' fade-in (gfx_settings.cpp): a wrapped cell's new pieces, then the dots' GXBegin while the field draws
+hle     DebrisCellFill
+hle     GXBegin
+# Debris field over 1x range (gfx_settings.cpp): cells past the model reach skip the step's spin; only pieces a 1x field
+# would test (240 of the eye) run the collision sweep
+hle     DebrisFieldStep
+hle     DebrisPieceCollide
+# Laser bolt pool banks (src/runtime/bolt_pool.cpp): the game's 320 bolts (AI 256) get extra banks (effect_limits);
+# each fire call picks a bank with room, the update runs once per bank, the draw calls the extra banks' lists too
+hle     LaserBoltTexturesInit
+hle     LaserBoltsClear
+hle     LaserBoltsFree
+hle     LaserBoltsUpdate
+hle     LaserFlashListsDraw
+hle     AiIonBoltFire
+# AI guns' muzzle flash (objects.cpp): its look / size / time from the ai_laser files and the object's stats
+hle     AiLaserNozzleCreate
+hle     LaserBlastAdd
+# your guns' muzzle flash (objects.cpp, API 2.0 phase 2 G9): MuzzleFlashLook / Size / Time from your playercraft file
+# (hle MuzzleFlash: in upstream's online co-op list above; coop.cpp's hook calls chain::muzzleFlash, hook_chain.h)
+# your laser power bar (objects.cpp, API 2.0 phase 2): player.get_/set_laser_power, LaserChargeRate
+hle     LaserChargeUpdate
+# the hold-B charged shot (src/runtime/charged_shot.cpp, API\research\charged-shot\CHARGED-SHOT.md): every craft's
+# secondary trigger (tap / hold / release), written out with the craft file's ChargedShot / ChargeTime / ChargeStart /
+# ChargeNeedsFull, the charge_start / charge / charge_release Lua events, player.set_charged_shot and a generic charged
+# ion shot for crafts without one. A craft with "none" (every craft but the B-wing, Y-wing and T-16 by default) runs
+# the game's own code
+hle     WeaponTrigger
+# ...and the lock-on secondaries' trigger, where the B-wing / Y-wing / T-16 charged ion shot really happens
+# (MissileTryLock's hold: same events and modes; tested 2026-12-20)
+hle     HomingWeaponUpdate
+# every homing missile (objects.cpp, API 2.0 phase 2 G11): the shooter's MissileSpeed / MissileDamage / MissileTurnRate, weapon_fire
+hle     HomingMissileLaunch
+hle     LaserBoltFireAt
+# Distant battle fire (src/runtime/distant_fire.cpp, LUA-API.md "Distant battle fire"): the background battles' effect
+# object (Endor's far laser fire, the Death Star / Bespin surface guns, Razor's explosions) under Lua's settings
+hle     FxHarveyCreate
+hle     FxHarveyDestroy
+hle     FxHarveyUpdate
+hle     FxGunStart
+hle     FxGunUpdate
+# Custom levels' shader planet (terrain.cpp): over the cloud layer models, glows and engine flares under the layer
+# aren't drawn; the space light marker round space-zone models; the lighting engine's glow lights
+hle     ModelDraw
+hle     ModelInstDraw
+# Scorch marks (src/runtime/scorch.cpp): every shot that strikes something plays its sound here; the "object_shot" Lua
+# event (where a shot struck an object, and the face's normal) is taken from its hit record
+hle     HitSound
+hle     FlareAdd
+hle     GlowFxDraw
+hle     GlowSpriteDraw
+# The Custom Missions room (src/runtime/mission_select.cpp -> custom_missions_room.cpp): opened from the main menu,
+# the room runs its own Init / Update / Exit (the room only, no mission grid); the game's mission select is unchanged
+hle     MissionSelectInit
+hle     MissionSelectUpdate
+hle     MissionSelectExit
+# The endless mission select grid (src/runtime/mission_grid.cpp): the save's unlock masks are made with the game's
+# 13 columns back in their own places; TextLookup gives a custom level's cell its name; MissionNextPart puts in the
+# hangar a custom level asks for by name
+hle     MissionGridToMasks
+hle     TextLookup
+hle     MissionNextPart
+# Custom missions' own pictures on the mission select's hologram panels (src/runtime/mission_previews.cpp): a panel
+# showing a custom level's picture slot draws a tile of our mosaic (the movie player's planes swapped for the call)
+hle     OBJProjectionDraw
+# Object stat files (src/runtime/objects.cpp, objects\ next to the exe): every level load the player craft configs
+# and the AI laser table get the files' values (the session's first load seeds the files); AI health falls back
+# to a class file's Health in custom levels (or everywhere with HealthOverrideLevels)
+hle     PlayerConfigInitAll
+# ... a fallen AT-AT (tow cable, or placed fallen) gets its class file's FallenHealth instead of the game's 200 (API 2.0 G13)
+hle     AtatFall
+hle     OBJatatCreate
+# AT-ATs shot down / made to fall, their fall style, any part of a fallen one (lua_atat.cpp)
+hle     OBJatatDamage
+# ... and AT-ATs without a script id (spawned) aim their head as the level's own do
+hle     OBJatatUpdate
+hle     AtatFallStart
+hle     ObjectBaseInit
+# Turrets under Lua control (src/runtime/turret.cpp, world.turret): the shared turret update runs with our angles and
+# no target for a controlled turret; every turret is noted as it updates (world.turrets)
+hle     TurretUpdate
+# Flock slot read past its slots (src/runtime/hle_game.cpp, heap extension): entered with r31 = 0 so a leaving
+# member's stray slot read hits slot 0 instead of memory 13 MiB on (the 232 MiB heap extension lives there now)
+hle     FlockUpdate
+# Ship self-shadow bias (hle_game.cpp hle_ShadowMatrices): fixes the original striped shadow acne on crafts
+hle     ShadowMatrices
+# The shadowed model's request (its matrix) for ShadowMatrices' scale fix, taken at the call (hle_game.cpp): the
+# caller's own registers are not in the Ctx inside a hooked function (1.5.4's recompiler keeps them in locals)
+hle     ShadowRender
+# Destroy modes (src/runtime/debug_overlay.cpp, world.destroy SHIP_DESTROY_INSTANT / SHIP_DESTROY_CRASH): the AT-ST's
+# death roll is forced while we destroy one (explode, or the leg fall); every other call is the game's own
+hle     RandomUpTo
+# A screen covering the game's pause (src/runtime/hle_game.cpp, ext::pauseCovered): the game's pause screen without its
+# texts (the TextLayerDraw from PauseMenuDraw draws nothing while it is up, nor the rows' yellow dots)
+hle     TextLayerDraw
+hle     PauseRowMarksDraw
+# Pickup cones (src/runtime/pickup.cpp, world.pickup color): our OBJcraftSelect objects draw in the colour Lua chose
+hle     CraftSelectDraw
+# (a pickup cone in a colour of its own: the colours CraftSelectDraw gives its model)
+hle     ModelSetColour
+# Linked pickup cones (pickup.cpp, world.pickup craft): the game's ship swap (landing pose, switch, swap back) with a
+# placed parked craft, which has no level record number for the cone's +0x7C link
+hle     CraftSelectGetCraft
+# Laser bolt end effects (src/runtime/bolt_end.cpp): every bolt that runs out of range or hits something is noted;
+# next frame the shooter's LaserEnd stat (objects\ files, mods\bolt_puffs) plays a small explosion there, and Lua
+# gets "bolt_end"
+hle     LaserBoltUpdate
+# Custom laser bolt colours (src/runtime/bolt_tex.cpp, LaserLooks "#RRGGBB" in objects\weapons): after the game loads the
+# red bolt texture into texmap 1, recoloured copies go into texmaps 5-7 (bolt looks 5-7); every other load is the game's
+hle     GXLoadTexObj
+# The ship editor's stage (src/runtime/custom_level.cpp): a custom level hosted by a hangar (l18-l21) hides the
+# hangar's walking pilot and its row of ships (no update, no draw); the ships' spots go to Lua (level.hangar_spots)
+hle     HangarPilotUpdate
+hle     HangarPilotDraw
+hle     HangarCraftUpdate
+hle     HangarCraftDraw
+# ... and the game never makes the pilot (class 0x95) or the ships (0x96) there: their setup wants animations only the
+# real hangar trip loads (OBJhangarPilot setup 7FD62648 crashed on a missing "PilotPlayer", 2026-12-09); their record
+# spots go to level.hangar_spots instead. OBJhangar::Update (launch on a button) is skipped there too
+# (hle LevelObjectSpawn: in upstream's online co-op list above; coop.cpp's hook calls chain::levelObjectSpawn, hook_chain.h)
+hle     HangarUpdate
+# Lua AI brains (src/runtime/ai_brain.cpp, ai.control): every AI mover steps through AiMoveStep once a frame; a
+# Lua-driven craft is steered to its Lua goal with the game's own steering instead (custom missions only)
+hle     AiMoveStep
+# ... and OBJflock::Update turns and moves its members itself (several ways): a Lua-driven member's matrix, velocity and
+# speed are put back after it
+hle     OBJflockUpdate
+# Engine control of walkers (src/runtime/walker.cpp + control.cpp, control.take): a controlled AT-ST / AT-PT is moved
+# by its control step inside its own update (as its path follower would), its head posed, then the game's update runs
+# with the cutscene flag on for the call (no path step, no head AI; ground snap and walk clip by speed as scripted)
+hle     AtstUpdate
+hle     AtptUpdate
+# Custom entity models on a walker host (src/runtime/walker.cpp, weapon_models skins): the head joints a skinned walker's
+# head AI or control sets also turn its skin's "_head" / "_barrel"
+hle     JointAngleSet
+hle     WPNLaserNozzleUpdate
+# Secondary hardpoints (src/runtime/hardpoints.cpp, objects\ craft files SecondaryHardpoints / SecondaryFire): the player's
+# torpedo, missile and bomb launches leave from the craft's points (linked: one launch per point; alternate: the next point);
+# custom weapons C1: a WeaponSecondary file's "Fires" makes them another launcher's
+hle     ProtonTorpedoFireHoming
+hle     ClusterMissileLaunch
+hle     TorpedoLaunchEffect
+hle     BombDrop
+# RS hold-to-lock missiles (src/runtime/locking_rocket.cpp, weapon file "LockOn"): the A-wing's own concussion launcher
+# fires nothing while the lock-on weapon owns the craft
+hle     ConcussionWeaponUpdate
+# A second view of the world (src/runtime/hle_game.cpp, ext::frameEnd / ext::secondView): before the frame goes to the
+# screen a tool may draw the world again from another camera into an offscreen pass; contrails are not faded by that
+# second draw
+hle     FrameEnd
+hle     OBJFXTrailDraw
+hle     GXSetTevColorIn
+
+# Custom missions run as mission 99 (src/runtime/custom_mission.cpp, thread "Load custom missions on a blank slate").
+#   wrap    wrapEnter / wrapLeave around the function: while a custom mission runs, the game's current level
+#           0x7FDE822C reads as the host level inside it (99 elsewhere, where == / != checks fall through to the
+#           default). These use the level as a table index, in a range compare or pass it on (static scan of all
+#           277 reads, API\research\mission-loader\LEVEL-NUMBER-SCAN.md). Full rebuild after a change.
+wrap    7FC07C7C  # -
+wrap    7FC07C98  # -
+wrap    7FC07D90  # -
+wrap    7FC07DB0  # -
+wrap    7FC07E54  # -
+wrap    7FC0806C  # TerrainDetailScale?
+wrap    7FC08090  # -
+wrap    7FC080B4  # -
+wrap    7FC080D8  # -
+wrap    7FC080F8  # TerrainColourScale?
+wrap    7FC0811C  # -
+wrap    7FC08140  # -
+wrap    7FC08164  # FrameScratchSize
+wrap    7FC08198  # -
+wrap    7FC081C4  # -
+wrap    7FC081E4  # -
+wrap    7FC0824C  # -
+wrap    7FC0826C  # -
+wrap    7FC0828C  # -
+wrap    7FC083C4  # -
+wrap    7FC083E8  # -
+wrap    7FC08418  # FarPlane
+wrap    7FC08484  # RenderTableDist2?
+wrap    7FC084A8  # LevelPartCount?
+wrap    7FC084CC  # -
+wrap    7FC08578  # HeightTerrainBudgetLoad
+wrap    7FC085BC  # -
+wrap    7FC085EC  # FogSetLevel
+wrap    7FC302FC  # PLAYERcraft*::vtF8?
+wrap    7FC3056C  # -
+wrap    7FC33AD8  # -
+wrap    7FC34FC4  # CraftFlightSettingsRead?
+wrap    7FC3F938  # PlayerCraftRespawnReset? (passes the level to 7FC4987C)
+wrap    7FC43828  # - (passes the level to 7FC45FCC)
+wrap    7FC441A8  # -
+wrap    7FC479C8  # PLAYERvoxLuke::Update?
+wrap    7FC47E3C  # PLAYERvoxWedge::Update?
+wrap    7FC4A778  # PLAYERcraftAWing::BoostUpdate?
+wrap    7FC62748  # -
+wrap    7FC62800  # TieLaserFire?
+wrap    7FC679C4  # PLAYERcraftYWing::vt35C?
+wrap    7FC73908  # -
+wrap    7FC7D8C0  # -
+wrap    7FC7F2D0  # -
+wrap    7FC8644C  # -
+wrap    7FCA31A8  # DecorationTreeBuild?
+wrap    7FCA4CF4  # -
+wrap    7FCD3C38  # HudCameraInit?
+wrap    7FCD8964  # -
+wrap    7FCDB45C  # -
+wrap    7FCDFF44  # -
+wrap    7FCE266C  # -
+wrap    7FCE4D74  # -
+wrap    7FCE88C8  # WingmenUpdate?
+wrap    7FCE9350  # WingmanHitChatter?
+wrap    7FCEB468  # SkySurfaceFogLayerDraw
+wrap    7FCEBF18  # OBJsky::Update
+wrap    7FCEC230  # OBJsky::Draw
+wrap    7FCEEA9C  # -
+wrap    7FCF70A4  # OBJtie*::Damage
+wrap    7FD0F324  # CutsceneShieldSphereBuild?
+wrap    7FD29D58  # SceneLightsSetup?
+wrap    7FD4965C  # LevelSoundLoad
+wrap    7FD4FB98  # -
+wrap    7FD51184  # CommentaryStart?
+wrap    7FD514B8  # -
+wrap    7FD52A58  # ScenePlay
+wrap    7FD52FD4  # SceneStop (passes the level to 7FD56F2C)
+wrap    7FD5310C  # ScenePlayQueued?
+wrap    7FD53234  # ScenePlayQueued2?
+wrap    7FD541FC  # ScenePlayerUpdate
+wrap    7FD553B4  # SceneCrawlUpdate?
+wrap    7FD56AD8  # SceneGameplaySuspend?
+wrap    7FD56D00  # SceneGameplayRestore?
+wrap    7FD60000  # -
+wrap    7FD6374C  # -
+wrap    7FD89EF4  # -
+wrap    7FD8BC44  # OBJsky::Remove
+wrap    7FD8BED4  # OBJsky::Init
+wrap    7FD8C9B0  # SkySurfaceCreate
+wrap    7FD8FE8C  # CraftWingmanPackPreload? (passes the level to 7FC45FCC)
+wrap    7FD96864  # OBJstarDestroyer::Remove?
+wrap    7FD9C050  # -
+# CustomMissionRun in place of LevelRun when a custom mission starts (custom_mission.cpp)
+# Bare-slate custom levels (B1, custom_mission.cpp): a space custom level's template level file is emptied before
+# the game sets it up (no objects, paths, triggers, scripts of the original mission; debris field + start kept)
+hle     LevelSpawnSetup
+# ... and its dormant-object node pool keeps the template's size (custom_mission.cpp hle_LevelRecordsInit)
+hle     LevelRecordsInit
+# What a custom level takes from the packs (custom_mission.cpp notePackUse, research for a trimmed template pack)
+hle     PackFileFind
+# A bare custom level's packs (lNN/00 + its part's) loaded without the original mission's models (custom_mission.cpp)
+hle     ResourceLoad
+# Solid placed custom models (src/runtime/model_collision.cpp; API\research\collision\COLLISION.md): every collision test
+# also tests the level's solid .glb models (hit as terrain); their roofs count as ground
+hle     CollisionSweep
+hle     GroundHeightAt
+# Destroyable placed custom models (src/runtime/model_damage.cpp; objects\models\<name>.json "Destroyable"): a shot
+# into one ends in the world dummy's Damage, which finds the model by the hit point
+hle     WorldDummyDamage
+# Ship lights (src/runtime/ship_lights.cpp, Lua light.add with glow / blink / beam / ground): the game's own glow sprites
+# and light beams on any object, added to the game's queues right before it draws them; their ground lights go into
+# the dynamic light list once a frame, right after the game empties it
+hle     ModelLightsDraw
+hle     RenderFrameBegin
+# The Academy searchlights aimed from Lua (ship_lights.cpp light.set_game_aim: their turn / tilt times written before the update)
+hle     OBJacademySearchLight_Update
+# Objects' own model lights off in custom levels unless switched on (ship_lights.cpp light.set_model_lights, editor EXTRAS > LIGHTS)
+hle     ModelLightsUpdate
+# Objects' own fires off in custom levels unless switched on (ship_lights.cpp fx.set_object_fx, editor EXTRAS > FX)
+hle     BalloonEngineFireUpdate
+hle     MawBaseFlareUpdate
+# Explosion fireballs with our own pictures (src/runtime/effects.cpp, Lua fx.explosion_looks): the ones that got a new look are
+# left out of the game's drawing and drawn right after it
+hle     ExplosionSpriteDraw
+hle     ExplosionSpritesDraw

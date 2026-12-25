@@ -59,19 +59,24 @@ static long gettid() {  // (macOS has no gettid: the thread's system-wide id)
 #include <string>
 #include <vector>
 
+#include "coop_net.h"
 #include "gfx/gx_bridge.h"
 #include "hw/gx_fifo.h"
 #include "mods.h"
 #include "achievements.h"
 #include "cpu_speed.h"
 #include "discord.h"
+#include "lang.h"
 #include "runtime.h"
+#include "save_sync.h"
+#include "ext.h"
 #include "update.h"
 #include "settings.h"
 #include "../common/disc_image.h"
 #include "hw/musyx_dsp.h"
 #include "savestate.h"
 #include "table.h"
+#include "crash_report.h"
 
 #if !defined(_WIN32)
 // This program's file (Linux: /proc/self/exe; macOS: the loader's, inside Red Two.app; Android:
@@ -196,12 +201,14 @@ void fatal(const char* fmt, ...) {
         printTraceRing(stderr, 40);
     }
     fflush(stderr);
-    quit(1);
+    crash::report(1, buf);  // (context, report file, box; then quit)
 }
 
 // Ends the process at once. ExitProcess runs DLL teardown (Dawn/D3D12, SDL) while other host
 // threads may hold locks, which can leave a dead, unclosable window behind.
 void quit(int code) {
+    crash::sessionEnded();
+    rt::coopnet::close();  // (tells the partner)
     fflush(stdout);
     rt::cpuspeed::restore(false);  // (SteamOS: the CPU governor found at start)
     fflush(stderr);
@@ -217,9 +224,6 @@ void quit(int code) {
 // Linux: main() keeps its arguments for a restart (the same program image, the same process)
 static char** s_argv = nullptr;
 #endif
-
-static std::string s_restartProgram;  // an update put a new program in place: restart into it
-void setRestartProgram(const std::string& path) { s_restartProgram = path; }
 
 #ifdef __ANDROID__
 // Android: static methods of the activity (android/java/.../RedTwoActivity.java), called on
@@ -288,6 +292,7 @@ bool callVoid(const char* name) {
 void quitToDesktop() {
     state::finishWrites();  // a save state still being written
     cardFlushNow();         // (written once a retrace: the last one's writes may be pending)
+    savesync::finish();     // and up to the save server, if one is set up (a few seconds at most)
     quit(0);
 }
 
@@ -340,21 +345,12 @@ void restartGame(bool toLauncher) {
         mirrorCatchUp();
         dup2(s_mirrorOut, 2);
     }
-    if (s_argv && !s_restartProgram.empty()) {  // (an updated AppImage: the new file, not this mount)
-        std::vector<char*> args;
-        args.push_back(const_cast<char*>(s_restartProgram.c_str()));
-        for (char** a = s_argv + 1; *a; a++) args.push_back(*a);
-        args.push_back(nullptr);
-        execv(s_restartProgram.c_str(), args.data());
-    }
     if (s_argv) execv(selfExe().c_str(), s_argv);
     logf("main", "restart failed (errno %d)", errno);
     return;
 #else
     wchar_t exe[MAX_PATH];
     if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return;
-    if (!s_restartProgram.empty())  // (an update: the new red_two.exe; this one is now red_two.exe.old)
-        MultiByteToWideChar(CP_UTF8, 0, s_restartProgram.c_str(), -1, exe, MAX_PATH);
     std::wstring cmd = GetCommandLineW();
     STARTUPINFOW si{};
     si.cb = sizeof si;
@@ -457,11 +453,16 @@ void printHostStack(FILE* f, int skip) {
 // A crash outside guest memory (memory.cpp's SIGSEGV handler passes those on), SIGILL, SIGFPE.
 void hostCrash(int sig, void* info, void* uc) {
     (void)uc;
+    static volatile sig_atomic_t reporting = 0;  // (a crash in here: end, not again)
+    if (reporting++) _exit(3);
     const siginfo_t* si = static_cast<const siginfo_t*>(info);
-    fprintf(stderr, "\nFATAL: host signal %d (%s) at address %p\n", sig, strsignal(sig), si ? si->si_addr : nullptr);
+    char what[160];
+    snprintf(what, sizeof what, "host signal %d (%s) at address %p", sig, strsignal(sig), si ? si->si_addr : nullptr);
+    fprintf(stderr, "\nFATAL: %s\n", what);
     printHostStack(stderr, 0);
+    fprintf(stderr, "%s", guestBacktrace().c_str());
     if (g_trace) printTraceRing(stderr, 40);
-    quit(3);
+    crash::report(3, what);
 }
 #else
 // The host call stack, symbolized from the PDB (fatal errors only).
@@ -493,11 +494,70 @@ void printHostStack(FILE* f, int skip) {
     }
 }
 
+// "access violation writing 0000000000000010": the usual exception codes in words
+static std::string hostExceptionText(const EXCEPTION_RECORD* er) {
+    char buf[160];
+    switch (er->ExceptionCode) {
+    case EXCEPTION_ACCESS_VIOLATION:
+    case EXCEPTION_IN_PAGE_ERROR:
+        snprintf(buf, sizeof buf, "access violation %s %p",
+                 er->NumberParameters < 2 ? "at" : er->ExceptionInformation[0] == 1 ? "writing" : er->ExceptionInformation[0] == 8 ? "executing" : "reading",
+                 er->NumberParameters < 2 ? nullptr : reinterpret_cast<void*>(er->ExceptionInformation[1]));
+        return buf;
+    case EXCEPTION_STACK_OVERFLOW: return "stack overflow";
+    case EXCEPTION_INT_DIVIDE_BY_ZERO: return "integer divide by zero";
+    case EXCEPTION_ILLEGAL_INSTRUCTION: return "illegal instruction";
+    case EXCEPTION_PRIV_INSTRUCTION: return "privileged instruction";
+    case 0xE06D7363: return "C++ exception not caught";
+    default:
+        snprintf(buf, sizeof buf, "exception %08lX", er->ExceptionCode);
+        return buf;
+    }
+}
+
+// the host function an address is in ("rt::lua::call+0x1c (lua_core.h:110)", else the address)
+static std::string hostSymbol(void* addr) {
+    const HANDLE proc = GetCurrentProcess();
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    SymInitialize(proc, nullptr, TRUE);  // (fails harmlessly when already done)
+    alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256];
+    auto* si = reinterpret_cast<SYMBOL_INFO*>(buf);
+    si->SizeOfStruct = sizeof(SYMBOL_INFO);
+    si->MaxNameLen = 255;
+    DWORD64 disp = 0;
+    char out[512];
+    if (!SymFromAddr(proc, DWORD64(addr), &disp, si)) {
+        snprintf(out, sizeof out, "%p", addr);
+        return out;
+    }
+    IMAGEHLP_LINE64 line{};
+    line.SizeOfStruct = sizeof line;
+    DWORD ldisp = 0;
+    if (SymGetLineFromAddr64(proc, DWORD64(addr), &ldisp, &line))
+        snprintf(out, sizeof out, "%s+0x%llx (%s:%lu)", si->Name, (unsigned long long)disp, line.FileName, line.LineNumber);
+    else
+        snprintf(out, sizeof out, "%s+0x%llx", si->Name, (unsigned long long)disp);
+    return out;
+}
+
 static LONG WINAPI onHostCrash(EXCEPTION_POINTERS* ep) {
-    fprintf(stderr, "\nFATAL: host exception %08lX at %p\n", ep->ExceptionRecord->ExceptionCode,
-            ep->ExceptionRecord->ExceptionAddress);
+    const EXCEPTION_RECORD* er = ep->ExceptionRecord;
+    static char what[768];  // (static: a stack overflow leaves this thread almost no stack)
+    if (er->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        snprintf(what, sizeof what, "host stack overflow at %p", er->ExceptionAddress);
+        fprintf(stderr, "\nFATAL: %s\n", what);
+        fflush(stderr);
+        // the report on a thread with a stack of its own (this one's is used up)
+        HANDLE t = CreateThread(nullptr, 1 << 20, [](void*) -> DWORD { crash::report(3, what, false); }, nullptr, 0, nullptr);
+        if (t) WaitForSingleObject(t, INFINITE);
+        quit(3);
+    }
+    snprintf(what, sizeof what, "host %s in %s", hostExceptionText(er).c_str(), hostSymbol(er->ExceptionAddress).c_str());
+    fprintf(stderr, "\nFATAL: %s\n", what);
+    printHostStack(stderr, 0);
+    fprintf(stderr, "%s", guestBacktrace().c_str());
     if (g_trace) printTraceRing(stderr, 40);
-    quit(3);
+    crash::report(3, what);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 #endif
@@ -512,16 +572,19 @@ static void onAbort(int) {
         fprintf(stderr, "recent guest functions (oldest first):\n");
         printTraceRing(stderr, 40);
     }
-    quit(4);
+    crash::report(4, "abort() called (the C++ library or a Lua panic gave up)");
 }
 
+// A switch from the environment; one not set there may come from a developer tool (ext.h logFlag: the loggers'
+// switches in engine_scripts\log.json). Set in the environment (even to 0), the environment wins.
 bool envFlag(const char* name) {
-    const char* v = getenv(name);
-    return v && *v && strcmp(v, "0") != 0;
+    if (const char* v = getenv(name)) return *v && strcmp(v, "0") != 0;
+    return ext::logFlag(name);
 }
 
 const char* symName(u32 addr) {
-    for (const SymName* s = g_symNames; s->name; s++)
+    if (!g_region) return nullptr;
+    for (const SymName* s = g_region->names; s->name; s++)
         if (s->addr == addr) return s->name;
     return nullptr;
 }
@@ -538,16 +601,34 @@ std::string describeAddr(u32 addr) {
 // The disc: an ISO/GCM or RVZ/WIA image (src/common/disc_image.cpp), opened and read by
 // disc_reader.cpp (discOpen, discRead, the DVD drive's reads on a thread of their own).
 
+static const std::string* s_discPathForId = nullptr;
+void setDiscPathForId(const std::string* path) { s_discPathForId = path; }
+
+std::string currentGameId() {
+    if (*regionId()) return regionId();
+    static std::string lastPath, lastId;
+    const std::string path = s_discPathForId ? *s_discPathForId : std::string();
+    if (path.empty()) return "GSWE64";
+    if (path != lastPath) {
+        lastPath = path;
+        lastId.clear();
+        std::string err;
+        char id[6] = {};
+        if (auto img = disc::open(path, err); img && img->read(0, id, 6) && findRegion(std::string(id, 6))) lastId.assign(id, 6);
+    }
+    return lastId.empty() ? "GSWE64" : lastId;
+}
+
 std::string discProblem(const std::string& path, std::string* what) {
-    if (path.empty()) return "No disc image chosen.";
+    if (path.empty()) return lang::text("DISC_PROBLEM_NONE");
     std::string err;
     const auto img = disc::open(path, err);
-    if (!img) return "Cannot read it as a disc image (.iso, .gcm, .rvz or .wia): " + err;
+    if (!img) return lang::text("DISC_PROBLEM_UNREADABLE", {err});
     u8 hdr[0x60] = {};
-    if (!img->read(0, hdr, sizeof hdr)) return "Cannot read it: the file is too short or damaged.";
+    if (!img->read(0, hdr, sizeof hdr)) return lang::text("DISC_PROBLEM_SHORT");
     // (the GameCube disc magic word at 0x1C)
     if (hdr[0x1C] != 0xC2 || hdr[0x1D] != 0x33 || hdr[0x1E] != 0x9F || hdr[0x1F] != 0x3D)
-        return "This is not a GameCube disc image.";
+        return lang::text("DISC_PROBLEM_NOT_GAMECUBE");
     const std::string id(reinterpret_cast<const char*>(hdr), 6);
     std::string name(reinterpret_cast<const char*>(hdr + 0x20), strnlen(reinterpret_cast<const char*>(hdr + 0x20), 0x40));
     while (!name.empty() && (name.back() == ' ' || u8(name.back()) < 0x20)) name.pop_back();
@@ -555,14 +636,21 @@ std::string discProblem(const std::string& path, std::string* what) {
         if (u8(ch) < 0x20 || u8(ch) > 0x7E) ch = '?';
     if (what) {
         char size[32];
-        snprintf(size, sizeof size, "%.2f GiB", double(img->size()) / double(1ull << 30));
-        *what = (name.empty() ? std::string("a disc") : name) + " (" + id + (hdr[7] ? ", revision " + std::to_string(hdr[7]) : "") +
-                "), " + img->kind() + " image, " + size;
+        snprintf(size, sizeof size, "%.2f", double(img->size()) / double(1ull << 30));
+        const std::string title = name.empty() ? lang::text("DISC_WHAT_A_DISC") : name;
+        *what = hdr[7] ? lang::text("DISC_WHAT_REVISION", {title, id, std::to_string(hdr[7]), img->kind(), size})
+                       : lang::text("DISC_WHAT", {title, id, img->kind(), size});
     }
-    if (id == "GSWE64") return hdr[7] == 0 ? std::string() : "This is revision " + std::to_string(hdr[7]) + " of the disc; Red Two was made from revision 0.";
-    if (id.compare(0, 3, "GSW") == 0)
-        return "This is Rogue Leader for another region (" + id + "); Red Two needs the USA release (GSWE64).";
-    return "This is " + (name.empty() ? std::string("another game") : name) + " (" + id + "), not Rogue Leader (USA, GSWE64).";
+    // every release built into this program (kReleases, as far as their discs were there), revision 0
+    if (findRegion(id))
+        return hdr[7] == 0 ? std::string() : lang::text("DISC_PROBLEM_REVISION", {std::to_string(hdr[7])});
+    if (id.compare(0, 3, "GSW") == 0) {
+        const char* where = regionName(id);
+        return *where ? lang::text("DISC_PROBLEM_REGION", {where, id, regionList()})
+                      : lang::text("DISC_PROBLEM_OTHER_REGION", {id, regionList()});
+    }
+    return name.empty() ? lang::text("DISC_PROBLEM_ANOTHER_GAME", {id, regionList()})
+                        : lang::text("DISC_PROBLEM_OTHER_GAME", {name, id, regionList()});
 }
 
 static u32 be32(const u8* p) { return (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | p[3]; }
@@ -595,8 +683,7 @@ static void loadFst() {
 // The level resources of Rogue2/lvlPackNN.dat (their .dir: a header line, then "resname offset
 // length attrib depth" per row; depth 0 rows lNN hold a whole level, its pieces lNN/... follow).
 // Test runs (R2_DVD_LOG): boot reads l22 (the front end), SELECT CRAFT one of l18-l21 (the
-// hangars), then the mission's: l01 Death Star Attack, l03 Battle of Hoth, l04 Prisons of the
-// Maw, l11 Death Star Escape (discord.cpp missionName).
+// hangars), then the mission's (discord.cpp missionName names them).
 struct LevelRes {
     u64 begin, end;  // on the disc
     int level;
@@ -644,7 +731,7 @@ void discSetLevel(int level) {
     if (!*what) {
         if (level == 22) what = "the front end: title and menus";
         else if (level >= 18 && level <= 21) what = "a hangar: SELECT CRAFT";
-        else if (level >= 1 && level <= 17) what = "a mission";
+        else if (level >= 0 && level <= 17) what = "a mission";
         else what = "not seen in a test yet";
     }
     logf("level", "level l%02d (%s)", level, what);
@@ -676,7 +763,7 @@ u32 peekGuest32(u32 a) {
         p = g_vmRead[(a - kVmStart) >> 12];
         if (!p) return 0;
         p += a & 0xFFF;
-    } else if (isMem1(a)) {
+    } else if (isMem1(a) || (a >= kPortArena && a < kPortArena + kPortArenaSize)) {
         p = hp(a);
     } else {
         return 0;
@@ -823,6 +910,7 @@ void viFrameHook() {
         }
 #endif
     }
+    ext::vblank();  // (tools: ext.h)
 }
 
 // --- boot -------------------------------------------------------------------------------
@@ -830,7 +918,7 @@ void viFrameHook() {
 static u32 bootDisc() {
     u8 hdr[0x440];
     if (!discRead(0, hdr, sizeof hdr)) fatal("cannot read the disc header");
-    if (memcmp(hdr, "GSWE64", 6) != 0) fatal("this is not Star Wars: Rogue Leader (USA): game ID %.6s", (const char*)hdr);
+    if (memcmp(hdr, regionId(), 6) != 0) fatal("the disc changed: game ID %.6s, not %s", (const char*)hdr, regionId());
     if (hdr[7] != 0) fatal("unsupported disc revision %u (rev 0 is supported)", hdr[7]);
     const u32 dolOff = be32(hdr + 0x420), fstOff = be32(hdr + 0x424), fstSize = be32(hdr + 0x428),
               fstMax = be32(hdr + 0x42C);
@@ -1050,9 +1138,10 @@ static void logSessionHeader(int argc, char** argv) {
 #endif
 
 // The disc image when none was given (--disc): the usual names in the working folder and
-// orig/, then every .iso / .gcm / .rvz / .wia in the folders a player keeps it in - this
+// orig/, then every .iso / .gcm / .ciso / .rvz / .wia in the folders a player keeps it in - this
 // program's, the AppImage's, the user data folder (%APPDATA%\Red Two, ~/.local/share/Red Two),
-// and on Linux EmuDeck's (~/Emulation/roms/gc) - whose disc ID is GSWE64.
+// and on Linux EmuDeck's (~/Emulation/roms/gc) - whose disc ID is one of the releases built in
+// (USA GSWE64 first if there are several: then the launcher's disc page picks another).
 static std::string findDisc() {
     namespace fs = std::filesystem;
     for (const char* p : {"orig/GSWE64.iso", "orig/GSWE64.rvz", "GSWE64.rvz", "GSWE64.iso"})
@@ -1060,6 +1149,7 @@ static std::string findDisc() {
             fclose(f);
             return p;
         }
+    std::string other;  // another release's disc, if no USA one turns up
     std::vector<fs::path> dirs = {fs::current_path()};
     if (const char* base = SDL_GetBasePath()) dirs.push_back(fs::path(std::u8string(base, base + strlen(base))));
     if (const char* ai = getenv("APPIMAGE")) dirs.push_back(fs::path(ai).parent_path());
@@ -1082,16 +1172,18 @@ static std::string findDisc() {
             if (ec) break;
             std::string ext = it->path().extension().string();
             for (auto& c : ext) c = char(tolower(static_cast<unsigned char>(c)));
-            if (ext != ".iso" && ext != ".gcm" && ext != ".rvz" && ext != ".wia") continue;
+            if (ext != ".iso" && ext != ".gcm" && ext != ".ciso" && ext != ".rvz" && ext != ".wia") continue;
             const std::u8string u8 = it->path().u8string();
             const std::string path(u8.begin(), u8.end());
             std::string err;
             auto img = disc::open(path, err);
-            char id[6] = {};
-            if (img && img->read(0, id, 6) && !memcmp(id, "GSWE64", 6)) return path;
+            char id[8] = {};
+            if (!img || !img->read(0, id, 8) || id[7] != 0 || !rt::findRegion(std::string(id, 6))) continue;
+            if (!memcmp(id, "GSWE64", 6)) return path;
+            if (other.empty()) other = path;
         }
     }
-    return {};
+    return other;
 }
 
 #ifdef __ANDROID__
@@ -1110,26 +1202,22 @@ static std::string androidDisc() {
                 std::string err;
                 auto img = disc::open(path, err);
                 char id[8] = {};
-                if (img && img->read(0, id, 8) && !memcmp(id, "GSWE64", 6) && id[7] == 0) {
+                if (img && img->read(0, id, 8) && rt::findRegion(std::string(id, 6)) && id[7] == 0) {
                     rt::android::callVoidWithString("saveDiscUri", uri);
                     logf("disc", "the picked disc %s", uri.c_str());
                     return path;
                 }
                 close(fd);
-                logf("disc", "%s is not Rogue Leader (USA, GSWE64 revision 0)%s%s", uri.c_str(), err.empty() ? "" : ": ", err.c_str());
+                logf("disc", "%s is not Rogue Leader (%s, revision 0)%s%s", uri.c_str(), rt::regionList().c_str(), err.empty() ? "" : ": ", err.c_str());
                 if (asked)
-                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Red Two",
-                                             "That file is not Star Wars: Rogue Squadron II - Rogue Leader (USA, GSWE64, revision 0). "
-                                             "Choose your disc image (.iso, .gcm, .rvz or .wia).",
+                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Red Two", rt::lang::text("DISC_ANDROID_WRONG").c_str(),
                                              nullptr);
             } else {
                 logf("disc", "cannot open %s (moved or deleted?)", uri.c_str());
             }
         }
         if (!asked)
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Red Two",
-                                     "Red Two needs your own disc image of Star Wars: Rogue Squadron II - Rogue Leader (USA, GSWE64) "
-                                     "as .iso, .gcm, .rvz or .wia.\n\nChoose it on the next screen; Red Two remembers it.",
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Red Two", rt::lang::text("DISC_ANDROID_NEED").c_str(),
                                      nullptr);
         asked = true;
         uri = rt::android::callString("pickDisc");
@@ -1138,23 +1226,71 @@ static std::string androidDisc() {
 }
 #endif
 
+// RecompLauncher's setup step (recomplauncher.json "prepare": --prepare --disc=<image>): checks the
+// disc the player picked (any release built in: USA, Europe, Japan), remembers it (setting disc_path,
+// for a start without the launcher too) and writes settings.ini (this device's first-start defaults
+// if it is new) before the launcher edits it. No window, no session log. stdout: "progress <0..1>
+// <text>" and, for a disc that cannot be used, "wrong-input disc <reason>". Exit 0 ready, 1 the disc
+// cannot be used or the settings cannot be written, 2 no disc given.
+static int prepareForLauncher(const std::string& disc) {
+    using namespace rt;
+    const auto progress = [](double f, const char* text) {
+        printf("progress %.2f %s\n", f, text);
+        fflush(stdout);
+    };
+    if (disc.empty()) {
+        fprintf(stderr, "--prepare needs your disc image: --disc=<Rogue Leader disc image>\n");
+        return 2;
+    }
+    progress(0.1, "Checking your disc");
+    std::string what;
+    if (const std::string problem = discProblem(disc, &what); !problem.empty()) {
+        printf("wrong-input disc %s\n", problem.c_str());
+        fflush(stdout);
+        return 1;
+    }
+    progress(0.6, "Saving your settings");
+    settings::load();  // (none yet: this device's first-start defaults)
+    settings::get().discPath = disc;
+    if (!settings::save()) {
+        printf("Cannot write the settings file in %s\n", mods::userDir().c_str());
+        fflush(stdout);
+        return 1;
+    }
+    progress(0.95, "Ready");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     using namespace rt;
 #ifndef _WIN32
     s_argv = argv;
 #endif
+    // The command line: --disc <path> (or --disc=<path>: the disc for this start), --data <folder>
+    // (everything of the player's there: mods::userDir; RecompLauncher passes RECOMPLAUNCHER_DATA),
+    // --play (straight into the game: RecompLauncher's Play, gx_bridge launcherWanted), --prepare
+    // (RecompLauncher's setup step, above), --trace. Read before anything asks for the user folder.
+    const bool prepare = [&] {
+        for (int i = 1; i < argc; i++)
+            if (!strcmp(argv[i], "--prepare")) return true;
+        return false;
+    }();
+    std::string disc;
+    for (int i = 1; i < argc; i++) {
+        const char* a = argv[i];
+        if (!strcmp(a, "--data") && i + 1 < argc) mods::setDataDir(argv[++i]);
+        else if (!strncmp(a, "--data=", 7)) mods::setDataDir(a + 7);
+        else if (!strcmp(a, "--disc") && i + 1 < argc) disc = argv[++i];
+        else if (!strncmp(a, "--disc=", 7)) disc = a + 7;
+        else if (!strcmp(a, "--trace")) g_trace = true;
+    }
 #ifdef __ANDROID__
     // relative paths (saves/, R2_* dumps) land in the app's shared storage folder
     if (const std::string u = mods::userDir(); !u.empty()) chdir(u.c_str());
     // the back button / gesture opens the menu (as F1) instead of closing the app
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
-    setupLogOutput(argc, argv);
-    std::string disc;
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--disc") && i + 1 < argc) disc = argv[++i];
-        else if (!strcmp(argv[i], "--trace")) g_trace = true;
-    }
+    if (!prepare) setupLogOutput(argc, argv);  // (the setup step: its lines go to RecompLauncher only)
     if (envFlag("R2_TRACE")) g_trace = true;
 #ifndef _WIN32
     signal(SIGABRT, onAbort);
@@ -1189,7 +1325,8 @@ int main(int argc, char** argv) {
     std::set_terminate([] { onAbort(SIGABRT); });
     SetConsoleCtrlHandler([](DWORD) -> BOOL { quit(0); return TRUE; }, TRUE);  // Ctrl+C / console closed
 #endif
-    debugInit();
+    eventsInit();
+    debugInit();  // (after eventsInit: its log lines need the time base)
     if (const char* w = getenv("R2_WATCHDOG")) {
         const int secs = atoi(w) > 0 ? atoi(w) : 2;
         g_trace = true;
@@ -1201,8 +1338,15 @@ int main(int argc, char** argv) {
             }
         }).detach();
     }
-    eventsInit();
+    if (prepare) quit(prepareForLauncher(disc));
+    if (getenv("RECOMPLAUNCHER")) {  // RecompLauncher sets these for what it starts
+        const char* v = getenv("RECOMPLAUNCHER_VERSION");
+        const char* m = getenv("RECOMPLAUNCHER_MODE");
+        logf("session", "started from RecompLauncher%s%s%s%s", v && *v ? " " : "", v ? v : "", m && *m ? ", mode " : "",
+             m ? m : "");
+    }
     logSessionHeader(argc, argv);
+    crash::init(s_sessionLog);  // (the running marker; a box about a last session that ended unreported)
     settings::load();  // after eventsInit: logging needs the time base
     // --import-dolphin[=saves,textures,codes]: bring this game's things over from Dolphin, exit
     for (int i = 1; i < argc; i++) {
@@ -1210,15 +1354,15 @@ int main(int argc, char** argv) {
             quit(mods::importCommandLine(argv[i][16] ? argv[i] + 17 : ""));
     }
     mods::codesInit();  // cheat codes (codes.ini), applied every retrace
-    rt::update::init();  // a newer release on GitHub? (setting check_updates; a worker thread)
+    rt::savesync::init();  // save sync with a recomp-saves server (only with save_server.json; a worker thread)
     rt::discord::init();  // Discord Rich Presence (setting discord_presence; a worker thread)
     rt::cpuspeed::init();  // SteamOS: full CPU speed while the game runs (setting full_cpu_speed)
     viSetRateHz(frameRateHz());  // (no window yet: the setting; gfx::init applies V-Sync's)
     profilerStart();
+    ext::startup(argc, argv);  // the tools' start (ext.h)
     diagStart();  // stall reports and perf lines in the log (profiler.cpp)
     s_t0Tb = tbNow();
     if (!memInit()) fatal("could not reserve the guest address space");
-    tableInit();
     // The disc: --disc, else the one chosen in the launcher before (setting disc_path), else the
     // usual places (findDisc: next to the program, the user folder, ...). None, or one that is not
     // Rogue Leader (USA, revision 0): the launcher (gfx::init) asks for it before anything boots.
@@ -1228,7 +1372,7 @@ int main(int argc, char** argv) {
         if (const std::string problem = discProblem(disc); !problem.empty()) {
             logf("disc", "--disc %s: %s", disc.c_str(), problem.c_str());
             if (!gfxOn) fatal("--disc %s: %s", disc.c_str(), problem.c_str());
-            discNote = "The disc image given with --disc (" + disc + ") cannot be used: " + problem;
+            discNote = lang::text("DISC_NOTE_ARGUMENT", {disc, problem});
             disc.clear();
         }
     } else if (const std::string saved = settings::get().discPath; !saved.empty()) {
@@ -1236,7 +1380,7 @@ int main(int argc, char** argv) {
             disc = saved;
         } else {
             logf("disc", "the disc chosen before, %s: %s", saved.c_str(), problem.c_str());
-            discNote = "The disc image chosen before (" + saved + ") cannot be used now: " + problem;
+            discNote = lang::text("DISC_NOTE_SAVED", {saved, problem});
         }
     }
     if (disc.empty()) disc = findDisc();
@@ -1245,6 +1389,7 @@ int main(int argc, char** argv) {
     if (disc.empty()) fatal("no disc image picked");
 #endif
     if (disc.empty() && !gfxOn) fatal("no disc image: pass --disc <your Rogue Leader .iso or .rvz>");
+    setDiscPathForId(&disc);  // (per-release files before the game boots: the card, Dolphin's saves)
     ra::init(disc);  // RetroAchievements: logs in meanwhile, hashes the disc once it is known (if enabled)
     // the window first: its launcher asks for the disc if there is none (and the game boots after it)
     if (gfxOn) {
@@ -1254,6 +1399,14 @@ int main(int argc, char** argv) {
         input::init(false);  // scripted input still works without a renderer
     }
     if (!discOpen(disc)) fatal("cannot open the disc image %s", disc.c_str());
+    {  // the release this disc is (its recompiled code, the port's addresses for it)
+        char id[8] = {};
+        if (!discRead(0, id, 8)) fatal("cannot read the disc header");
+        const RegionCode* r = findRegion(std::string(id, 6));
+        if (!r) fatal("%.6s is not a release of Rogue Leader this program was built with (%s)", id, regionList().c_str());
+        selectRegion(r);
+        if (!regionUsa()) mods::codesInit();  // that release's codes (codes_<game ID>.ini)
+    }
     loadFst();
     loadLevelDirs();
     Ctx* boot = nullptr;
@@ -1269,9 +1422,10 @@ int main(int argc, char** argv) {
         restartGame();
     }
     audio::init();
+    savesync::beforeBoot();  // a card the server sent is in place before hwInit reads it
     hwInit();
     clockInit();  // the console's clock: the PC's local time (time of day in missions, issue #49)
     c.msr = 0x2032;  // FP, IR, DR, RI; interrupts off until the OS enables them
-    logf("boot", "%u recompiled functions; jumping to %s", g_funcCount, describeAddr(entry).c_str());
+    logf("boot", "%u recompiled functions; jumping to %s", g_region->funcCount, describeAddr(entry).c_str());
     threadsRun(entry);  // the boot fiber runs the game; this thread only takes save states now
 }

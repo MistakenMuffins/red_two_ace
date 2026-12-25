@@ -27,12 +27,45 @@ static bool readLines(const std::string& path, std::vector<std::vector<std::stri
     return true;
 }
 
-bool Config::load(const std::string& dir) {
+bool Config::loadMap(const std::string& path) {
+    std::vector<std::vector<std::string>> lines;
+    if (!readLines(path, lines)) {
+        fprintf(stderr, "cannot read %s\n", path.c_str());
+        return false;
+    }
+    for (auto& l : lines) {
+        if (l.size() < 2 || l[1].find('?') != std::string::npos) continue;  // "????????": not found
+        addrMap[uint32_t(std::stoul(l[0], nullptr, 16))] = uint32_t(std::stoul(l[1], nullptr, 16));
+    }
+    return true;
+}
+
+bool Config::translate(uint32_t usa, uint32_t& here) const {
+    if (region == "GSWE64") {
+        here = usa;
+        return true;
+    }
+    auto it = addrMap.find(usa);
+    if (it == addrMap.end()) return false;
+    here = it->second;
+    return true;
+}
+
+bool Config::load(const std::string& dir, const std::string& extraDir) {
     std::vector<std::vector<std::string>> lines;
     if (readLines(dir + "/symbols.txt", lines)) {
+        for (auto& l : lines) {
+            if (l.size() < 2) continue;
+            uint32_t a;
+            if (translate(uint32_t(std::stoul(l[0], nullptr, 16)), a)) names[a] = l[1];
+            else notes.push_back("symbol " + l[1] + " (" + l[0] + ") has no " + region + " address");
+        }
+    }
+    lines.clear();
+    // this release's own names (its own addresses), e.g. SDK functions the USA disc does not have
+    if (!extraDir.empty() && readLines(extraDir + "/symbols.txt", lines))
         for (auto& l : lines)
             if (l.size() >= 2) names[uint32_t(std::stoul(l[0], nullptr, 16))] = l[1];
-    }
     lines.clear();
     if (readLines(dir + "/layout.txt", lines)) {
         for (auto& l : lines)
@@ -41,6 +74,8 @@ bool Config::load(const std::string& dir) {
     lines.clear();
     std::map<std::string, uint32_t> byName;
     for (auto& [a, n] : names) byName[n] = a;
+    // nativeAddrs: an address written in this release's own terms (extraDir), not the USA's
+    bool nativeAddrs = false;
     auto resolve = [&](const std::string& s, uint32_t& a) {
         if (auto it = byName.find(s); it != byName.end()) {
             a = it->second;
@@ -49,18 +84,30 @@ bool Config::load(const std::string& dir) {
         try {
             size_t pos = 0;
             a = uint32_t(std::stoul(s, &pos, 16));
-            return pos == s.size();
+            return pos == s.size() && (nativeAddrs || translate(a, a));
         } catch (...) {
             return false;
         }
     };
     lines.clear();
-    if (readLines(dir + "/hooks.txt", lines)) {
-        for (auto& l : lines) {
+    std::vector<std::vector<std::string>> extra;
+    if (!extraDir.empty()) readLines(extraDir + "/hooks.txt", extra);
+    const size_t usaLines = readLines(dir + "/hooks.txt", lines) ? lines.size() : 0;
+    lines.insert(lines.end(), extra.begin(), extra.end());
+    if (!lines.empty()) {
+        for (size_t i = 0; i < lines.size(); i++) {
+            auto& l = lines[i];
+            nativeAddrs = i >= usaLines;
             if (l.size() < 2) continue;
             uint32_t a;
+            if (l[0] == "restores") {  // (only makes the code faster: a release without the address goes without)
+                if (resolve(l[1], a)) restores.insert(a);
+                else notes.push_back("restores " + l[1] + ": no " + region + " address for it");
+                continue;
+            }
             if (!resolve(l[1], a)) {
-                fprintf(stderr, "hooks.txt: unknown symbol %s\n", l[1].c_str());
+                fprintf(stderr, "hooks.txt: unknown symbol %s%s\n", l[1].c_str(),
+                        region == "GSWE64" ? "" : (" (or no " + region + " address for it in addrmap.txt)").c_str());
                 return false;
             }
             if (l[0] == "hle") hooks[a] = names.count(a) ? names[a] : l[1];
@@ -69,10 +116,24 @@ bool Config::load(const std::string& dir) {
             else if (l[0] == "noentry") notEntries.insert(a);
             else if (l[0] == "idle") idleLoops.insert(a);
             else if (l[0] == "nopoll") noPollLoops.insert(a);
+            else if (l[0] == "wrap") wraps.insert(a);
             else {
                 fprintf(stderr, "hooks.txt: unknown kind %s\n", l[0].c_str());
                 return false;
             }
+        }
+    }
+    // readlog.txt (optional, RE logging): "<pc> [tag]" = after the D-form load at <pc> the translated code calls
+    // readLog(c, pc, value, tag) (src/runtime/read_log.cpp). Lines with any other instruction are skipped (emit.cpp)
+    lines.clear();
+    if (readLines(dir + "/readlog.txt", lines)) {
+        for (auto& l : lines) {
+            uint32_t a;
+            if (!resolve(l[0], a)) {
+                fprintf(stderr, "readlog.txt: bad address %s\n", l[0].c_str());
+                return false;
+            }
+            readLogs[a] = l.size() >= 2 ? l[1] : std::string();
         }
     }
     return true;
@@ -158,7 +219,13 @@ bool Analysis::findJumpTable(uint32_t bctr, JumpTable& jt) const {
     int idxReg = -1;
     if (findBase(ra, table)) idxReg = rb;
     else if (findBase(rb, table)) idxReg = ra;
-    else return false;
+    else if (auto it = tableBases_.find(lwzxPc); it != tableBases_.end()) {
+        // (which of the two is the index shows in the shift that scales it)
+        table = it->second;
+        idxReg = rb;
+        for (uint32_t p = lwzxPc - 4; p >= lwzxPc - 32; p -= 4)
+            if (op(img_.word(p)) == 21 && int(rA(img_.word(p))) == ra) idxReg = ra;
+    } else return false;
     // The scaled index usually comes from slwi idx, rI, 2 (rlwinm idx, rI, 2, 0, 29).
     int rawIdx = idxReg;
     {
@@ -471,4 +538,40 @@ void Analysis::run() {
                          jt.targets.size());
                 notes.push_back(buf);
             }
+}
+
+std::set<uint32_t> Analysis::calledEntries() const {
+    std::set<uint32_t> s{img_.entry};
+    s.insert(cfg_.extraEntries.begin(), cfg_.extraEntries.end());
+    for (auto& [e, f] : funcs)
+        for (uint32_t a : f.insns) {
+            const uint32_t w = img_.word(a);
+            if (flowOf(w) == Flow::Call) s.insert(op(w) == 18 ? bTarget(w, a) : bcTarget(w, a));
+        }
+    return s;
+}
+
+bool Analysis::refine(const std::map<uint32_t, uint32_t>& bases, const std::set<uint32_t>& drop) {
+    const size_t n0 = tableBases_.size(), e0 = entries.size();
+    tableBases_.insert(bases.begin(), bases.end());
+    const std::set<uint32_t> called = calledEntries();
+    for (uint32_t e : drop)
+        if (!called.count(e)) entries.erase(e);
+    if (tableBases_.size() == n0 && entries.size() == e0) return false;
+    for (bool changed = true; changed;) {
+        changed = false;
+        funcs.clear();
+        for (uint32_t e : entries) {
+            Function f;
+            if (walk(e, &f, nullptr, false)) funcs[e] = std::move(f);
+        }
+        for (auto& [e, f] : funcs)
+            for (auto& [pc, jt] : f.tables)
+                for (uint32_t t : jt.targets)
+                    if (!called.count(t) && entries.erase(t)) changed = true;
+    }
+    char b[160];
+    snprintf(b, sizeof b, "refined: %zu more jump tables, %zu entries inside functions dropped", tableBases_.size() - n0, e0 - entries.size());
+    notes.push_back(b);
+    return true;
 }

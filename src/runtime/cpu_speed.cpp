@@ -25,6 +25,7 @@
 extern char** environ;
 #endif
 
+#include "lang.h"
 #include "runtime.h"
 #include "settings.h"
 
@@ -32,7 +33,7 @@ namespace rt::cpuspeed {
 namespace {
 
 std::string s_original;  // the governor found at start, while ours is set ("": nothing to give back)
-std::string s_status = "not on SteamOS";
+const char* s_status = "CPU_NOT_STEAMOS";  // the menus\text key of what statusText says
 
 #if defined(__linux__) && !defined(__ANDROID__)
 constexpr const char* kSteamosctl = "/usr/bin/steamosctl";
@@ -92,7 +93,7 @@ bool available() {
 #endif
 }
 
-std::string statusText() { return s_status; }
+std::string statusText() { return lang::text(s_status); }
 
 void apply(bool on) {
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -100,26 +101,26 @@ void apply(bool on) {
     const std::string gov = governor();
     if (on) {
         if (gov == "performance") {
-            s_status = s_original.empty() ? "already at full speed" : "full speed";
+            s_status = s_original.empty() ? "CPU_ALREADY_FULL" : "CPU_FULL";
             return;
         }
         if (setGovernor("performance")) {
             if (s_original.empty()) s_original = gov;
-            s_status = "full speed";
+            s_status = "CPU_FULL";
             logf("pc", "CPU governor %s -> performance while the game runs (setting Full CPU speed; energy preference %s)",
                  gov.c_str(), energyPreference().c_str());
         } else {
-            s_status = "could not change it";
+            s_status = "CPU_CANT_CHANGE";
         }
     } else {
         if (s_original.empty()) {
-            s_status = gov == "performance" ? "full speed (set outside the game)" : "as SteamOS sets it";
+            s_status = gov == "performance" ? "CPU_FULL_OUTSIDE" : "CPU_STEAMOS";
             return;
         }
         if (setGovernor(s_original)) {
             logf("pc", "CPU governor back to %s (energy preference %s)", s_original.c_str(), energyPreference().c_str());
             s_original.clear();
-            s_status = "as SteamOS sets it";
+            s_status = "CPU_STEAMOS";
         }
     }
 #else
@@ -140,7 +141,7 @@ void init() {
         unsetenv("R2_CPU_GOVERNOR_RESTORE");
     }
     if (!available()) return;
-    s_status = "as SteamOS sets it";
+    s_status = "CPU_STEAMOS";
     apply(settings::get().fullCpuSpeed);
 #endif
 }

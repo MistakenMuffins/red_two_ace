@@ -14,6 +14,7 @@
 // there (libpng) and become ImGui textures on the game's thread.
 #include "achievements.h"
 #include "http.h"
+#include "lang.h"
 
 #include "mods.h"
 #include "runtime.h"
@@ -239,33 +240,33 @@ void RC_CCONV onEvent(const rc_client_event_t* e, rc_client_t* client) {
     case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED: {
         const rc_client_achievement_t* a = e->achievement;
         logf("ra", "achievement unlocked: %s (%u points)", a->title, a->points);
-        char t[64];
-        snprintf(t, sizeof t, "ACHIEVEMENT UNLOCKED  -  %u POINTS", a->points);
-        popup(t, std::string(a->title) + "\n" + a->description, badgeUrl(a));
+        popup(lang::text("RA_POPUP_UNLOCKED_POINTS", {std::to_string(a->points)}), std::string(a->title) + "\n" + a->description,
+              badgeUrl(a));
         break;
     }
     case RC_CLIENT_EVENT_LEADERBOARD_STARTED:
-        popup("LEADERBOARD ATTEMPT STARTED", e->leaderboard->title);
+        popup(lang::text("RA_LEADERBOARD_STARTED"), e->leaderboard->title);
         break;
     case RC_CLIENT_EVENT_LEADERBOARD_FAILED:
-        popup("LEADERBOARD ATTEMPT FAILED", e->leaderboard->title);
+        popup(lang::text("RA_LEADERBOARD_FAILED"), e->leaderboard->title);
         break;
     case RC_CLIENT_EVENT_LEADERBOARD_SUBMITTED:
-        popup("LEADERBOARD SUBMITTED", std::string(e->leaderboard->title) + ": " + e->leaderboard->tracker_value);
+        popup(lang::text("RA_LEADERBOARD_SUBMITTED"),
+              lang::text("RA_LEADERBOARD_SUBMITTED_BODY", {e->leaderboard->title, e->leaderboard->tracker_value}));
         break;
     case RC_CLIENT_EVENT_GAME_COMPLETED: {
         const rc_client_game_t* g = rc_client_get_game_info(client);
-        popup("SET COMPLETE", std::string("Every achievement of ") + (g ? g->title : "the game") + " unlocked.");
+        popup(lang::text("RA_SET_COMPLETE"), g ? lang::text("RA_SET_COMPLETE_BODY", {g->title}) : lang::text("RA_SET_COMPLETE_BODY_GAME"));
         break;
     }
     case RC_CLIENT_EVENT_SERVER_ERROR:
         logf("ra", "server error (%s): %s", e->server_error->api, e->server_error->error_message);
         break;
     case RC_CLIENT_EVENT_DISCONNECTED:
-        popup("RETROACHIEVEMENTS", "No connection to the server: unlocks are kept and sent later.");
+        popup(lang::text("RA_TITLE"), lang::text("RA_DISCONNECTED"));
         break;
     case RC_CLIENT_EVENT_RECONNECTED:
-        popup("RETROACHIEVEMENTS", "Connected again: every unlock has been sent.");
+        popup(lang::text("RA_TITLE"), lang::text("RA_RECONNECTED"));
         break;
     default:
         break;
@@ -277,19 +278,20 @@ void startGame();
 void RC_CCONV onGameLoaded(int result, const char* error, rc_client_t* client, void*) {
     s_busy = false;
     if (result != RC_OK) {
-        s_message = result == RC_NO_GAME_LOADED ? "RetroAchievements does not know this disc (hash " + s_hash + ")."
-                                                : std::string("Could not load the achievements: ") + (error ? error : "?");
+        s_message = result == RC_NO_GAME_LOADED ? lang::text("RA_UNKNOWN_DISC", {s_hash})
+                                                : lang::text("RA_LOAD_FAILED", {error ? error : "?"});
         logf("ra", "%s", s_message.c_str());
         return;
     }
     const rc_client_game_t* g = rc_client_get_game_info(client);
     rc_client_user_game_summary_t sum{};
     rc_client_get_user_game_summary(client, &sum);
-    char b[160];
-    snprintf(b, sizeof b, "%u of %u achievements unlocked, %u of %u points.", sum.num_unlocked_achievements,
-             sum.num_core_achievements, sum.points_unlocked, sum.points_core);
+    const std::string b = lang::text("RA_GAME_SUMMARY", {std::to_string(sum.num_unlocked_achievements),
+                                                         std::to_string(sum.num_core_achievements),
+                                                         std::to_string(sum.points_unlocked), std::to_string(sum.points_core)});
     s_message.clear();
-    logf("ra", "game %u \"%s\": %s", g ? g->id : 0, g ? g->title : "?", b);
+    logf("ra", "game %u \"%s\": %u of %u achievements unlocked, %u of %u points", g ? g->id : 0, g ? g->title : "?",
+         sum.num_unlocked_achievements, sum.num_core_achievements, sum.points_unlocked, sum.points_core);
     char icon[256] = {};
     if (g) rc_client_game_get_image_url(g, icon, sizeof icon);
     popup(g ? g->title : "RetroAchievements", b, icon);
@@ -299,7 +301,7 @@ void startGame() {
     if (s_gameStarted || !s_hashReady || !rc_client_get_user_info(s_client)) return;
     s_gameStarted = true;
     if (s_hash.empty()) {
-        s_message = "The disc could not be read for RetroAchievements.";
+        s_message = lang::text("RA_DISC_UNREADABLE");
         return;
     }
     s_busy = true;
@@ -311,8 +313,9 @@ void RC_CCONV onLogin(int result, const char* error, rc_client_t* client, void*)
     s_busy = false;
     const rc_client_user_t* u = rc_client_get_user_info(client);
     if (result != RC_OK || !u) {
-        s_message = std::string("Login failed: ") + (error ? error : "?");  // (rc_client logs it)
+        s_message = lang::text("RA_LOGIN_FAILED", {error ? error : "?"});  // (rc_client logs it)
         webLoginResult(false, s_message);
+        phoneLoginResult(false, s_message);
         if (result == RC_INVALID_CREDENTIALS || result == RC_EXPIRED_TOKEN) {
             settings::get().raToken.clear();  // a token that no longer works: log in again
             settings::save();
@@ -328,11 +331,9 @@ void RC_CCONV onLogin(int result, const char* error, rc_client_t* client, void*)
     }
     s_message.clear();
     logf("ra", "logged in (%u softcore points)", u->score_softcore);  // (no account name in the log)
-    char b[96];
-    snprintf(b, sizeof b, "Logged in as %s (%u points).", u->display_name, u->score_softcore);
-    popup("RETROACHIEVEMENTS", b);
-    webLoginResult(true, std::string("Signed in as ") + u->display_name +
-                             ". You can close this tab and go back to Red Two.");
+    popup(lang::text("RA_TITLE"), lang::text("RA_LOGGED_IN_AS", {u->display_name, std::to_string(u->score_softcore)}));
+    webLoginResult(true, lang::text("RA_WEB_SIGNED_IN", {u->display_name}));
+    phoneLoginResult(true, "");
     startGame();
 }
 
@@ -436,6 +437,7 @@ void frame() {
     }
     for (auto& r : replies) r();
     webLoginPoll();
+    phoneLoginPoll();
     if (!settings::get().achievements) return;
     startGame();  // once both the login and the hash are there
     if (rc_client_is_game_loaded(s_client)) rc_client_do_frame(s_client);
@@ -453,6 +455,7 @@ void idle() {
     }
     for (auto& r : replies) r();
     webLoginPoll();
+    phoneLoginPoll();
     if (!settings::get().achievements) return;
     startGame();
     rc_client_idle(s_client);
@@ -511,7 +514,7 @@ void logout() {
     settings::Settings& s = settings::get();
     s.raToken.clear();
     settings::save();
-    s_message = "Logged out.";
+    s_message = lang::text("RA_LOGGED_OUT");
     logf("ra", "logged out");
 }
 
@@ -523,7 +526,7 @@ bool dolphinLoginAvailable() {
 bool importDolphinLogin(std::string& message) {
     std::string user, token;
     if (!dolphinLogin(user, token)) {
-        message = "Dolphin has no RetroAchievements login on this computer.";
+        message = lang::text("RA_NO_DOLPHIN_LOGIN");
         return false;
     }
     ensureClient();
@@ -539,7 +542,7 @@ bool importDolphinLogin(std::string& message) {
     s_loginStarted = s_gameStarted = false;
     startHash();
     startLogin();
-    message = "Logging in as " + user + " with Dolphin's login...";
+    message = lang::text("RA_DOLPHIN_LOGGING_IN", {user});
     return true;
 }
 

@@ -24,12 +24,10 @@ void gameFrame(Phase phase);
 // The level resource the game reads from the disc (main.cpp discNoteRead: lNN of lvlPackNN.dat):
 // 1-17 missions, 18-21 the hangars, 22 the front end
 void setLevel(int level);
+int level();  // the last one set (-1: none yet); save_sync.cpp notes the mission with each save
 
 // The mission a level resource holds ("Battle of Hoth"); "" when it is not one or not known
 const char* missionName(int level);
-
-// Red Two's Discord server's invite (CMake R2_DISCORD_INVITE; "" none): the menu's Join button
-const char* invite();
 
 // For the menu: what the presence is doing now ("Shown on your Discord profile", "Discord is not
 // running on this PC", ...)

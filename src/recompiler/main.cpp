@@ -1,6 +1,10 @@
 // r2recomp: translates the game's main.dol into C++ (one function per guest entry point).
 //
-//   r2recomp <main.dol> <config dir> <out dir> [--files N]
+//   r2recomp <main.dol> <config dir> <out dir> [--files N] [--region <ID> --map <addrmap.txt> [--extra <dir>]]
+//
+// <config dir> is the USA release's (config/GSWE64). For another release (--region GSWP64, ...)
+// its addresses go through --map (config/<ID>/addrmap.txt, tools/region_match.py), and --extra
+// adds that release's own hooks.txt (its own addresses). The code lands in namespace rt::<ID>.
 //
 // Writes <out>/funcs.h, <out>/code_NNN.cpp, <out>/table.cpp and <out>/functions.txt.
 #include <chrono>
@@ -15,12 +19,17 @@
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        fprintf(stderr, "usage: r2recomp <main.dol> <config dir> <out dir> [--files N]\n");
+        fprintf(stderr, "usage: r2recomp <main.dol> <config dir> <out dir> [--files N] [--region <ID> --map <file> [--extra <dir>]]\n");
         return 2;
     }
     int files = 48;
-    for (int i = 4; i < argc; i++)
+    std::string region = "GSWE64", mapPath, extraDir;
+    for (int i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "--files") && i + 1 < argc) files = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--region") && i + 1 < argc) region = argv[++i];
+        else if (!strcmp(argv[i], "--map") && i + 1 < argc) mapPath = argv[++i];
+        else if (!strcmp(argv[i], "--extra") && i + 1 < argc) extraDir = argv[++i];
+    }
 
     const auto t0 = std::chrono::steady_clock::now();
     Image img;
@@ -29,7 +38,13 @@ int main(int argc, char** argv) {
         return 1;
     }
     Config cfg;
-    if (!cfg.load(argv[2])) return 1;
+    cfg.region = region;
+    if (region != "GSWE64" && (mapPath.empty() || !cfg.loadMap(mapPath))) {
+        fprintf(stderr, "%s: needs --map <addrmap.txt> (the USA addresses translated)\n", region.c_str());
+        return 1;
+    }
+    if (!cfg.load(argv[2], extraDir)) return 1;
+    for (auto& n : cfg.notes) printf("  note: %s\n", n.c_str());
     for (uint32_t at : cfg.embedded) {
         if (!img.addEmbedded(at)) {
             fprintf(stderr, "no embedded image at %08X\n", at);
@@ -40,6 +55,17 @@ int main(int argc, char** argv) {
         printf("  %-4s %08X-%08X %s\n", s.name.c_str(), s.addr, s.end(), s.text ? "text" : "data");
     Analysis an(img, cfg);
     an.run();
+    // The register analysis sees jump tables and false entries the first pass cannot
+    {
+        NodeText text;
+        for (int round = 0; round < 12; round++) {
+            flow::Program p(img, an, cfg, text);
+            std::set<uint32_t> inside;
+            std::map<uint32_t, uint32_t> bases;
+            p.check(inside, bases);
+            if (!an.refine(bases, inside)) break;
+        }
+    }
 
     std::filesystem::create_directories(argv[3]);
     Emitter em(img, an, cfg);
@@ -60,6 +86,7 @@ int main(int argc, char** argv) {
             lst << "\n";
         }
         for (auto& n : an.notes) lst << "# " << n << "\n";
+        for (auto& n : em.program().notes) lst << "# " << n << "\n";
     }
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     printf("r2recomp: %zu functions, %zu instructions (with overlap), %zu jump tables, %zu notes, %.1fs\n",

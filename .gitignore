@@ -16,3 +16,35 @@ saves/
 red_two.log
 # The exe icon is the user's own image (res/icon.ico, built in when present)
 res/icon.ico
+
+# --- Modding (mods branch) ---
+# Extracted disc files and model dumps are game data (and too big for GitHub)
+re_extract/
+debug/models/
+debug/models.zip*
+debug/Functions/
+# The working folder's own things, kept out of the clean repo (tools\sync-to-git.ps1 follows
+# this file): the mods, the debug folder (names, recordings, logs), research notes and side tools.
+debug/
+mods/
+API/research/
+API/BUGS-AND-FIXES.md
+API/PLAYTHROUGH-CHECKLIST.md
+API/Level Editor GUI Design/
+DEBUG_OVERLAY_TESTING.md
+LUA_MENU_GUIDELINE.XML
+Star_Wars_Rogue_Squadron_II_Rogue_Leader_logo.png
+viewers.bat
+tools/modelviewer/
+tools/rebelstrike/
+tools/glow/
+tools/lowpoly/
+tools/music/
+tools/sd/
+tools/sounds/
+tools/terrain/
+# Per-user state written at runtime
+mods_disabled.txt
+settings.ini
+# .r2mod packages: made by tools\pack_r2mod.py (build\r2mod\)
+*.r2mod

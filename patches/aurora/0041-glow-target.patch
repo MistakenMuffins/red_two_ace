@@ -1,0 +1,606 @@
+diff --git a/include/aurora/gfx.hpp b/include/aurora/gfx.hpp
+index 8354524..deba496 100644
+--- a/include/aurora/gfx.hpp
++++ b/include/aurora/gfx.hpp
+@@ -54,6 +54,7 @@ enum class ColorAttachmentSemantic : uint8_t {
+   SceneColor,
+   Normal,
+   Auxiliary,
++  Glow, // patch 0041: RGBA16F self-lit light (glow masks), the bloom's source
+ };
+ 
+ struct ColorAttachmentLayout {
+@@ -183,6 +184,8 @@ struct ResolveDesc {
+   bool color = true;
+   bool depth = false;
+   bool normal = false;
++  // patch 0041: the glow target (RGBA16F); like normals, the first request enables it from the next frame on
++  bool glow = false;
+ };
+ 
+ struct ResolvedTargets {
+@@ -195,6 +198,9 @@ struct ResolvedTargets {
+   // RGB10A2Unorm snapshot; null when not requested or unavailable
+   wgpu::Texture normalTexture;
+   wgpu::TextureView normal;
++  // RGBA16Float snapshot of the glow target; null when not requested or not enabled yet (patch 0041)
++  wgpu::Texture glowTexture;
++  wgpu::TextureView glow;
+   wgpu::TextureFormat colorFormat = wgpu::TextureFormat::Undefined;
+   uint32_t width = 0;
+   uint32_t height = 0;
+diff --git a/lib/gfx/clear.cpp b/lib/gfx/clear.cpp
+index 8b224f7..457a7f0 100644
+--- a/lib/gfx/clear.cpp
++++ b/lib/gfx/clear.cpp
+@@ -46,7 +46,8 @@ fn vs_main(@builtin(vertex_index) vtxIdx: u32) -> VertexOutput {
+     values += "    out.color = vec4f(1.0);\n";
+   }
+   for (uint32_t i = 0; i < layout.colorAttachmentCount; ++i) {
+-    if (config.clearDepth && layout.colorAttachments[i].semantic == ColorAttachmentSemantic::Normal) {
++    if (config.clearDepth && (layout.colorAttachments[i].semantic == ColorAttachmentSemantic::Normal ||
++                              layout.colorAttachments[i].semantic == ColorAttachmentSemantic::Glow)) {
+       outputs += fmt::format("    @location({0}) normal{0}: vec4f,\n", i);
+       values += fmt::format("    out.normal{} = vec4f(0.0);\n", i);
+     }
+@@ -106,7 +107,8 @@ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config, const RenderT
+   for (uint32_t i = 0; i < layout.colorAttachmentCount; ++i) {
+     colorTargets[i] = {
+         .format = layout.colorAttachments[i].format,
+-        .writeMask = config.clearDepth && layout.colorAttachments[i].semantic == ColorAttachmentSemantic::Normal
++        .writeMask = config.clearDepth && (layout.colorAttachments[i].semantic == ColorAttachmentSemantic::Normal ||
++                                           layout.colorAttachments[i].semantic == ColorAttachmentSemantic::Glow)
+                          ? wgpu::ColorWriteMask::All
+                          : wgpu::ColorWriteMask::None,
+     };
+diff --git a/lib/gfx/efb.cpp b/lib/gfx/efb.cpp
+index d5fe3cf..554e5db 100644
+--- a/lib/gfx/efb.cpp
++++ b/lib/gfx/efb.cpp
+@@ -188,6 +188,7 @@ State capture_state() {
+       .resolvedColor = webgpu::g_frameBufferResolved,
+       .depth = webgpu::g_depthBuffer,
+       .normal = webgpu::g_normalBuffer,
++      .glow = webgpu::g_glowBuffer,
+       .layout = scene_render_target_layout(),
+   };
+ }
+diff --git a/lib/gfx/efb.hpp b/lib/gfx/efb.hpp
+index 7bc1067..ca2e91d 100644
+--- a/lib/gfx/efb.hpp
++++ b/lib/gfx/efb.hpp
+@@ -10,6 +10,7 @@ struct State {
+   webgpu::TextureWithSampler resolvedColor;
+   webgpu::TextureWithSampler depth;
+   webgpu::TextureWithSampler normal;
++  webgpu::TextureWithSampler glow; // patch 0041
+   RenderTargetLayout layout;
+   present::TargetSnapshot xfb;
+ 
+diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
+index 99365a3..7603be1 100644
+--- a/lib/gfx/encoding.cpp
++++ b/lib/gfx/encoding.cpp
+@@ -342,6 +342,21 @@ void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo,
+     };
+     cmd.CopyTextureToTexture(&src, &dst, &size);
+   }
++  if (passInfo.snapshotGlowDst) { // patch 0041
++    const webgpu::gpu_prof::Zone zone{cmd, "Glow snapshot"};
++    const wgpu::TexelCopyTextureInfo src{
++        .texture = passInfo.copySourceGlowTexture,
++    };
++    const wgpu::TexelCopyTextureInfo dst{
++        .texture = passInfo.snapshotGlowDst,
++    };
++    const wgpu::Extent3D size{
++        .width = passInfo.colorAttachments[SceneColorAttachmentIndex].size.width,
++        .height = passInfo.colorAttachments[SceneColorAttachmentIndex].size.height,
++        .depthOrArrayLayers = 1,
++    };
++    cmd.CopyTextureToTexture(&src, &dst, &size);
++  }
+   if (passInfo.xfbDst) {
+     const webgpu::gpu_prof::Zone zone{cmd, "XFB copy"};
+     const wgpu::TexelCopyTextureInfo src{
+diff --git a/lib/gfx/frame.cpp b/lib/gfx/frame.cpp
+index 82e25ea..36b00bc 100644
+--- a/lib/gfx/frame.cpp
++++ b/lib/gfx/frame.cpp
+@@ -301,6 +301,14 @@ RenderTargetLayout scene_render_target_layout() noexcept {
+         .height = webgpu::g_normalBuffer.size.height,
+     };
+   }
++  if (webgpu::g_graphicsConfig.glowBuffer) {
++    layout.colorAttachments[layout.colorAttachmentCount++] = {
++        .semantic = ColorAttachmentSemantic::Glow,
++        .format = webgpu::g_glowBuffer.format,
++        .width = webgpu::g_glowBuffer.size.width,
++        .height = webgpu::g_glowBuffer.size.height,
++    };
++  }
+   finalize_render_target_layout(layout);
+   return layout;
+ }
+diff --git a/lib/gfx/frame_packet.hpp b/lib/gfx/frame_packet.hpp
+index 3694ba9..a68034e 100644
+--- a/lib/gfx/frame_packet.hpp
++++ b/lib/gfx/frame_packet.hpp
+@@ -89,6 +89,7 @@ struct RenderPass {
+   wgpu::TextureView copySourceView;
+   wgpu::TextureView copySourceDepthView;
+   wgpu::Texture copySourceNormalTexture;
++  wgpu::Texture copySourceGlowTexture; // patch 0041
+   uint32_t msaaSamples = 1;
+ 
+   TextureHandle resolveTarget;
+@@ -100,6 +101,7 @@ struct RenderPass {
+   wgpu::Texture snapshotColorDst;
+   wgpu::TextureView snapshotDepthDst;
+   wgpu::Texture snapshotNormalDst;
++  wgpu::Texture snapshotGlowDst; // patch 0041
+   wgpu::Texture xfbDst;
+   ClipRect xfbRect;
+   uint32_t xfbDstY = 0; // line within a composed XFB
+@@ -121,7 +123,7 @@ struct RenderPass {
+ 
+   RenderTargetLayout target_layout() const noexcept;
+   bool has_consumer() const {
+-    return resolveTarget || snapshotColorDst || snapshotDepthDst || snapshotNormalDst || xfbDst || presentConsumer;
++    return resolveTarget || snapshotColorDst || snapshotDepthDst || snapshotNormalDst || snapshotGlowDst || xfbDst || presentConsumer;
+   }
+   bool has_content() const {
+     if (hasDraws || clearDepth) {
+diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
+index cb6c2dd..432626f 100644
+--- a/lib/gfx/recording.cpp
++++ b/lib/gfx/recording.cpp
+@@ -56,6 +56,7 @@ struct FrameRecorder {
+   ClipRect cachedScissor;
+   bool suppressRenderWorker = false;
+   bool normalRequested = false;
++  bool glowRequested = false; // patch 0041
+ #ifdef AURORA_GFX_DEBUG_GROUPS
+   std::vector<std::string> debugGroupStack;
+ #endif
+@@ -98,6 +99,9 @@ void set_efb_targets(RenderPass& pass) {
+     if (color.semantic == ColorAttachmentSemantic::Normal) {
+       color.size = efb.normal.size;
+       color.view = efb.normal.view;
++    } else if (color.semantic == ColorAttachmentSemantic::Glow) {
++      color.size = efb.glow.size;
++      color.view = efb.glow.view;
+     } else {
+       AURORA_ASSERT(false, "Scene render-target attachment {} has no backing texture", i);
+     }
+@@ -110,6 +114,9 @@ void set_efb_targets(RenderPass& pass) {
+   if (efb.normal.texture) {
+     pass.copySourceNormalTexture = efb.normal.texture;
+   }
++  if (efb.glow.texture) {
++    pass.copySourceGlowTexture = efb.glow.texture;
++  }
+   pass.msaaSamples = layout.sampleCount;
+   pass.hasDepth = true;
+   pass.hasStencil = false;
+@@ -157,6 +164,7 @@ struct PassSnapshotEntry {
+   webgpu::TextureWithSampler color;
+   webgpu::TextureWithSampler depth; // R32Float raw depth
+   webgpu::TextureWithSampler normal;
++  webgpu::TextureWithSampler glow; // patch 0041
+ };
+ struct PassSnapshotPool {
+   std::vector<PassSnapshotEntry> entries;
+@@ -165,7 +173,7 @@ struct PassSnapshotPool {
+ std::array<PassSnapshotPool, FrameSlotCount> g_passSnapshotPools;
+ 
+ PassSnapshotEntry& acquire_pass_snapshot(uint32_t width, uint32_t height, bool wantColor, bool wantDepth,
+-                                         bool wantNormal) {
++                                         bool wantNormal, bool wantGlow = false) {
+   auto& pool = g_passSnapshotPools[g_recorder.frameSlot];
+   if (pool.used == pool.entries.size()) {
+     pool.entries.emplace_back();
+@@ -232,6 +240,25 @@ PassSnapshotEntry& acquire_pass_snapshot(uint32_t width, uint32_t height, bool w
+         .format = webgpu::NormalBufferFormat,
+     };
+   }
++  if (wantGlow && (!entry.glow.texture || entry.glow.size.width != width || entry.glow.size.height != height)) {
++    const wgpu::TextureDescriptor desc{
++        .label = "Pass Snapshot Glow",
++        .usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc,
++        .dimension = wgpu::TextureDimension::e2D,
++        .size = size,
++        .format = webgpu::GlowBufferFormat,
++        .mipLevelCount = 1,
++        .sampleCount = 1,
++    };
++    auto texture = webgpu::g_device.CreateTexture(&desc);
++    auto view = texture.CreateView();
++    entry.glow = webgpu::TextureWithSampler{
++        .texture = std::move(texture),
++        .view = std::move(view),
++        .size = size,
++        .format = webgpu::GlowBufferFormat,
++    };
++  }
+   return entry;
+ }
+ 
+@@ -453,6 +480,7 @@ void resume_pass_loading(const RenderPass& prevPass) {
+       .copySourceView = prevPass.copySourceView,
+       .copySourceDepthView = prevPass.copySourceDepthView,
+       .copySourceNormalTexture = prevPass.copySourceNormalTexture,
++      .copySourceGlowTexture = prevPass.copySourceGlowTexture,
+       .msaaSamples = prevPass.msaaSamples,
+       .clearDepth = false,
+       .hasDepth = prevPass.hasDepth,
+@@ -670,6 +698,9 @@ void prepare_recording() {
+   if (g_recorder.normalRequested && webgpu::enable_normal_buffer()) {
+     g_recorder.normalRequested = false;
+   }
++  if (g_recorder.glowRequested && webgpu::enable_glow_buffer()) {
++    g_recorder.glowRequested = false;
++  }
+ }
+ 
+ void begin_recording(FramePacket& packet, size_t frameSlot) {
+@@ -792,6 +823,7 @@ void shutdown_recording() {
+   g_recorder.frameSlot = 0;
+   g_recorder.suppressRenderWorker = false;
+   g_recorder.normalRequested = false;
++  g_recorder.glowRequested = false;
+ }
+ 
+ namespace testing {
+@@ -1049,6 +1081,7 @@ static void resume_pass_after_copy(const RenderPass& prevPass, ClipRect rect, bo
+       .copySourceView = prevPass.copySourceView,
+       .copySourceDepthView = prevPass.copySourceDepthView,
+       .copySourceNormalTexture = prevPass.copySourceNormalTexture,
++      .copySourceGlowTexture = prevPass.copySourceGlowTexture,
+       .msaaSamples = msaaSamples,
+       .clearDepthValue = clearDepthValue,
+       .clearDepth = clearDepth && fullTarget,
+@@ -1059,7 +1092,8 @@ static void resume_pass_after_copy(const RenderPass& prevPass, ClipRect rect, bo
+   for (uint32_t i = 0; i < newPass.colorAttachmentCount; ++i) {
+     auto& color = newPass.colorAttachments[i];
+     color.loadOp = wgpu::LoadOp::Undefined;
+-    if (color.semantic == ColorAttachmentSemantic::Normal && clearDepth && fullTarget) {
++    if ((color.semantic == ColorAttachmentSemantic::Normal || color.semantic == ColorAttachmentSemantic::Glow) &&
++        clearDepth && fullTarget) {
+       color.clear = true;
+     } else {
+       color.clear = false;
+@@ -1300,9 +1334,14 @@ bool resolve_pass(const ResolveDesc& desc, ResolvedTargets& out) {
+       webgpu::g_graphicsConfig.msaaSamples == 1) {
+     g_recorder.normalRequested = true;
+   }
++  const bool wantGlow = desc.glow && prevPass.copySourceGlowTexture && !g_recorder.inOffscreen;
++  if (desc.glow && !g_recorder.inOffscreen && !webgpu::g_graphicsConfig.glowBuffer && webgpu::g_hasCoreFeatures &&
++      webgpu::g_graphicsConfig.msaaSamples == 1) {
++    g_recorder.glowRequested = true;
++  }
+   // Requesting no snapshots is a plain pass break (or offscreen close, discarding its output).
+-  if (desc.color || wantDepth || wantNormal) {
+-    auto& entry = acquire_pass_snapshot(width, height, desc.color, wantDepth, wantNormal);
++  if (desc.color || wantDepth || wantNormal || wantGlow) {
++    auto& entry = acquire_pass_snapshot(width, height, desc.color, wantDepth, wantNormal, wantGlow);
+     if (desc.color) {
+       prevPass.snapshotColorDst = entry.color.texture;
+       out.colorTexture = entry.color.texture;
+@@ -1319,6 +1358,11 @@ bool resolve_pass(const ResolveDesc& desc, ResolvedTargets& out) {
+       out.normalTexture = entry.normal.texture;
+       out.normal = entry.normal.view;
+     }
++    if (wantGlow) {
++      prevPass.snapshotGlowDst = entry.glow.texture;
++      out.glowTexture = entry.glow.texture;
++      out.glow = entry.glow.view;
++    }
+   }
+   out.width = width;
+   out.height = height;
+diff --git a/lib/gx/gx.cpp b/lib/gx/gx.cpp
+index f70f6f4..f2abcd1 100644
+--- a/lib/gx/gx.cpp
++++ b/lib/gx/gx.cpp
+@@ -350,7 +350,10 @@ wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::Ren
+   for (uint32_t i = 0; i < layout.colorAttachmentCount; ++i) {
+     colorTargets[i] = {
+         .format = layout.colorAttachments[i].format,
+-        .writeMask = layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Normal && writesDepth
++        .writeMask = (layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Normal && writesDepth) ||
++                             // patch 0041: opaque draws clear the glow behind them, glow-masked draws write theirs
++                             (layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Glow &&
++                              (writesDepth || config.shaderConfig.glowSlot != 0))
+                          ? wgpu::ColorWriteMask::All
+                          : wgpu::ColorWriteMask::None,
+     };
+diff --git a/lib/gx/gx.hpp b/lib/gx/gx.hpp
+index 62a1c58..0fd8417 100644
+--- a/lib/gx/gx.hpp
++++ b/lib/gx/gx.hpp
+@@ -626,7 +626,7 @@ wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::Ren
+                                     const PipelineOptions& options, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
+                                     wgpu::ShaderModule shader, const char* label) noexcept;
+ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlphaMode,
+-                                uint32_t normalAttachment = UINT32_MAX) noexcept;
++                                uint32_t normalAttachment = UINT32_MAX, uint32_t glowAttachment = UINT32_MAX) noexcept;
+ wgpu::ShaderModule build_shader(const ShaderConfig& config, const gfx::RenderTargetLayout& layout,
+                                 DstAlphaMode dstAlphaMode) noexcept;
+ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept;
+diff --git a/lib/gx/shader.cpp b/lib/gx/shader.cpp
+index af3b179..49ac7c5 100644
+--- a/lib/gx/shader.cpp
++++ b/lib/gx/shader.cpp
+@@ -858,9 +858,10 @@ absl::flat_hash_set<gfx::ShaderRef> s_seenShaders;
+ } // namespace
+ 
+ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlphaMode,
+-                                uint32_t normalAttachment) noexcept {
++                                uint32_t normalAttachment, uint32_t glowAttachment) noexcept {
+   ZoneScoped;
+-  const auto hash = xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config)));
++  const auto hash =
++      xxh3_hash(dstAlphaMode, xxh3_hash(glowAttachment, xxh3_hash(normalAttachment, xxh3_hash(config))));
+   const auto info = build_shader_info(config);
+   if (EnableDebugPrints && !s_seenShaders.contains(hash)) {
+     s_seenShaders.insert(hash);
+@@ -1552,6 +1553,7 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+     // Self-lit (patch 0040): added after lighting and TEV, before fog, never past full brightness
+     // (so values the TEV keeps above 1 are left alone)
+     fragmentFn += "\n    // Glow mask"
++                  "\n    let glow_e = glow_m.rgb * ubuf.glow.rgb;"
+                   "\n    prev = vec4f(prev.rgb + min(glow_m.rgb * ubuf.glow.rgb, max(vec3f(1.0) - prev.rgb, vec3f(0.0))),"
+                   " max(prev.a, glow_m.a));";
+   }
+@@ -1676,21 +1678,33 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+   std::string fragmentOutput;
+   std::string_view fragmentOutputType = "@location(0) vec4f"sv;
+   std::string fragmentReturn = "\n    return prev;"s;
+-  if (normalAttachment != UINT32_MAX) {
+-    fragmentOutput = fmt::format(
+-        "\nstruct FragmentOutput {{\n"
+-        "    @location(0) color: vec4f,\n"
+-        "    @location({}) normal: vec4f,\n"
+-        "}};\n",
+-        normalAttachment);
++  if (normalAttachment != UINT32_MAX || glowAttachment != UINT32_MAX) {
++    fragmentOutput = "\nstruct FragmentOutput {\n    @location(0) color: vec4f,\n";
++    if (normalAttachment != UINT32_MAX) {
++      fragmentOutput += fmt::format("    @location({}) normal: vec4f,\n", normalAttachment);
++    }
++    if (glowAttachment != UINT32_MAX) {
++      fragmentOutput += fmt::format("    @location({}) glow: vec4f,\n", glowAttachment);
++    }
++    fragmentOutput += "};\n";
+     fragmentOutputType = "FragmentOutput"sv;
+     fragmentReturn = "\n    var out: FragmentOutput;\n    out.color = prev;";
++    if (glowAttachment != UINT32_MAX) {
++      // patch 0041: the glow target gets the mask's light (unclamped, faded by fog), else nothing
++      if (info.glowSlot == 0) {
++        fragmentReturn += "\n    out.glow = vec4f(0.0, 0.0, 0.0, 1.0);";
++      } else if (info.usesFog) {
++        fragmentReturn += "\n    out.glow = vec4f(glow_e * (1.0 - clamp(fogZ, 0.0, 1.0)), 1.0);";
++      } else {
++        fragmentReturn += "\n    out.glow = vec4f(glow_e, 1.0);";
++      }
++    }
+     if (useNormalTarget) {
+       fragmentReturn +=
+           "\n    let nrm_len_sq = dot(in.mv_nrm, in.mv_nrm);"
+           "\n    let unit_nrm = select(vec3f(0.0), normalize(in.mv_nrm), nrm_len_sq > 1e-10);"
+           "\n    out.normal = vec4f(unit_nrm * 0.5 + 0.5, select(0.0, 1.0, nrm_len_sq > 1e-10));";
+-    } else {
++    } else if (normalAttachment != UINT32_MAX) {
+       fragmentReturn += "\n    out.normal = vec4f(0.5, 0.5, 0.5, 0.0);";
+     }
+     fragmentReturn += "\n    return out;";
+@@ -1786,13 +1800,17 @@ wgpu::ShaderModule build_shader(const ShaderConfig& config, const gfx::RenderTar
+                                 DstAlphaMode dstAlphaMode) noexcept {
+   ZoneScoped;
+   uint32_t normalAttachment = UINT32_MAX;
++  uint32_t glowAttachment = UINT32_MAX;
+   for (uint32_t i = 0; i < layout.colorAttachmentCount; ++i) {
+     if (layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Normal) {
+       normalAttachment = i;
++    } else if (layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Glow) {
++      glowAttachment = i;
+     }
+   }
+-  const auto shaderSource = build_shader_source(config, dstAlphaMode, normalAttachment);
+-  const auto hash = xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config)));
++  const auto shaderSource = build_shader_source(config, dstAlphaMode, normalAttachment, glowAttachment);
++  const auto hash =
++      xxh3_hash(dstAlphaMode, xxh3_hash(glowAttachment, xxh3_hash(normalAttachment, xxh3_hash(config))));
+   wgpu::ShaderSourceWGSL wgslDescriptor{};
+   wgslDescriptor.code = shaderSource.c_str();
+   const auto label = fmt::format("GX Shader {:x}", hash);
+diff --git a/lib/gx/uber.cpp b/lib/gx/uber.cpp
+index fe109ef..b535c58 100644
+--- a/lib/gx/uber.cpp
++++ b/lib/gx/uber.cpp
+@@ -849,7 +849,7 @@ PipelineConfig uber_pipeline_config(const PipelineConfig& config) noexcept {
+ }
+ 
+ static std::string build_uber_shader_source(u8 lineMode, bool zFreeze, DstAlphaMode dstAlphaMode,
+-                                            uint32_t normalAttachment) {
++                                            uint32_t normalAttachment, uint32_t glowAttachment) {
+   std::string src;
+   if (dstAlphaMode == DstAlphaMode::DualSource) {
+     src += "enable dual_source_blending;\n";
+@@ -940,25 +940,34 @@ static std::string build_uber_shader_source(u8 lineMode, bool zFreeze, DstAlphaM
+   std::string fragOutput;
+   std::string fragOutType = "@location(0) vec4f";
+   std::string fragReturn = "\n    return prev;";
+-  if (normalTarget) {
+-    fragOutput = fmt::format(
+-        "\nstruct FragmentOutput {{\n"
+-        "    @location(0) color: vec4f,\n"
+-        "    @location({}) normal: vec4f,\n"
+-        "}};\n",
+-        normalAttachment);
++  const bool glowTarget = glowAttachment != UINT32_MAX;
++  if (normalTarget || glowTarget) {
++    fragOutput = "\nstruct FragmentOutput {\n    @location(0) color: vec4f,\n";
++    if (normalTarget) {
++      fragOutput += fmt::format("    @location({}) normal: vec4f,\n", normalAttachment);
++    }
++    if (glowTarget) {
++      fragOutput += fmt::format("    @location({}) glow: vec4f,\n", glowAttachment);
++    }
++    fragOutput += "};\n";
+     fragOutType = "FragmentOutput";
+     fragReturn =
+         "\n    var out: FragmentOutput;"
+-        "\n    out.color = prev;"
+-        "\n    if ((fl & 0x80u) != 0u) {"
+-        "\n        let nrm_len_sq = dot(in.mv_nrm, in.mv_nrm);"
+-        "\n        let unit_nrm = select(vec3f(0.0), normalize(in.mv_nrm), nrm_len_sq > 1e-10);"
+-        "\n        out.normal = vec4f(unit_nrm * 0.5 + 0.5, select(0.0, 1.0, nrm_len_sq > 1e-10));"
+-        "\n    } else {"
+-        "\n        out.normal = vec4f(0.5, 0.5, 0.5, 0.0);"
+-        "\n    }"
+-        "\n    return out;";
++        "\n    out.color = prev;";
++    if (normalTarget) {
++      fragReturn +=
++          "\n    if ((fl & 0x80u) != 0u) {"
++          "\n        let nrm_len_sq = dot(in.mv_nrm, in.mv_nrm);"
++          "\n        let unit_nrm = select(vec3f(0.0), normalize(in.mv_nrm), nrm_len_sq > 1e-10);"
++          "\n        out.normal = vec4f(unit_nrm * 0.5 + 0.5, select(0.0, 1.0, nrm_len_sq > 1e-10));"
++          "\n    } else {"
++          "\n        out.normal = vec4f(0.5, 0.5, 0.5, 0.0);"
++          "\n    }";
++    }
++    if (glowTarget) {
++      fragReturn += "\n    out.glow = vec4f(0.0, 0.0, 0.0, 1.0);"; // (glow masks: specialized shaders only)
++    }
++    fragReturn += "\n    return out;";
+   }
+   if (dstAlphaMode == DstAlphaMode::DualSource) {
+     fragOutput =
+@@ -1003,18 +1012,21 @@ wgpu::ShaderModule build_uber_shader(const PipelineConfig& config, const gfx::Re
+                                      DstAlphaMode dstAlphaMode) noexcept {
+   ZoneScoped;
+   uint32_t normalAttachment = UINT32_MAX;
++  uint32_t glowAttachment = UINT32_MAX;
+   for (uint32_t i = 0; i < layout.colorAttachmentCount; ++i) {
+     if (layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Normal) {
+       normalAttachment = i;
++    } else if (layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Glow) {
++      glowAttachment = i;
+     }
+   }
+   const auto source = build_uber_shader_source(config.shaderConfig.lineMode, config.shaderConfig.zFreeze,
+-                                               dstAlphaMode, normalAttachment);
++                                               dstAlphaMode, normalAttachment, glowAttachment);
+   wgpu::ShaderSourceWGSL wgslDescriptor{};
+   wgslDescriptor.code = source.c_str();
+-  const auto label = fmt::format("GX Ubershader {} {} {} {}", config.shaderConfig.lineMode,
++  const auto label = fmt::format("GX Ubershader {} {} {} {} {}", config.shaderConfig.lineMode,
+                                  static_cast<u32>(config.shaderConfig.zFreeze), static_cast<u32>(dstAlphaMode),
+-                                 normalAttachment);
++                                 normalAttachment, glowAttachment);
+   const wgpu::ShaderModuleDescriptor shaderDescriptor{
+       .nextInChain = &wgslDescriptor,
+       .label = label.c_str(),
+diff --git a/lib/webgpu/gpu.cpp b/lib/webgpu/gpu.cpp
+index 97f886f..8596e40 100644
+--- a/lib/webgpu/gpu.cpp
++++ b/lib/webgpu/gpu.cpp
+@@ -45,6 +45,7 @@ TextureWithSampler g_frameBuffer;
+ TextureWithSampler g_frameBufferResolved;
+ TextureWithSampler g_depthBuffer;
+ TextureWithSampler g_normalBuffer;
++TextureWithSampler g_glowBuffer;
+ 
+ // EFB -> XFB copy pipeline
+ static wgpu::BindGroupLayout g_CopyBindGroupLayout;
+@@ -392,6 +393,33 @@ bool enable_normal_buffer() {
+   return true;
+ }
+ 
++// patch 0041: the glow target (self-lit light from glow masks, for bloom)
++static TextureWithSampler create_glow_texture(uint32_t width, uint32_t height) {
++  const wgpu::Extent3D size{width, height, 1};
++  const wgpu::TextureDescriptor desc{
++      .label = "Scene glow",
++      .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc,
++      .size = size,
++      .format = GlowBufferFormat,
++  };
++  auto texture = g_device.CreateTexture(&desc);
++  auto view = texture.CreateView();
++  return {.texture = std::move(texture), .view = std::move(view), .size = size, .format = GlowBufferFormat};
++}
++
++bool enable_glow_buffer() {
++  if (g_graphicsConfig.glowBuffer) {
++    return true;
++  }
++  if (!g_hasCoreFeatures || g_graphicsConfig.msaaSamples != 1 || !g_device || g_frameBuffer.size.width == 0 ||
++      g_frameBuffer.size.height == 0) {
++    return false;
++  }
++  g_glowBuffer = create_glow_texture(g_frameBuffer.size.width, g_frameBuffer.size.height);
++  g_graphicsConfig.glowBuffer = true;
++  return true;
++}
++
+ wgpu::RenderPipeline copy_pipeline(wgpu::TextureFormat format, bool premultipliedAlpha) {
+   if (const auto it = g_CopyPipelines.find(format); it != g_CopyPipelines.end()) {
+     return it->second[premultipliedAlpha];
+@@ -1050,6 +1078,8 @@ void shutdown() {
+   g_depthBuffer = {};
+   g_normalBuffer = {};
+   g_graphicsConfig.normalBuffer = false;
++  g_glowBuffer = {};
++  g_graphicsConfig.glowBuffer = false;
+   g_queue = {};
+   g_device = {};
+   g_adapter = {};
+@@ -1068,6 +1098,9 @@ void resize_efb(uint32_t width, uint32_t height) {
+   if (g_graphicsConfig.normalBuffer) {
+     g_normalBuffer = create_normal_texture(width, height);
+   }
++  if (g_graphicsConfig.glowBuffer) {
++    g_glowBuffer = create_glow_texture(width, height);
++  }
+ }
+ } // namespace aurora::webgpu
+ 
+diff --git a/lib/webgpu/gpu.hpp b/lib/webgpu/gpu.hpp
+index 62d4040..808fe83 100644
+--- a/lib/webgpu/gpu.hpp
++++ b/lib/webgpu/gpu.hpp
+@@ -13,12 +13,14 @@ struct SDL_Window;
+ 
+ namespace aurora::webgpu {
+ inline constexpr wgpu::TextureFormat NormalBufferFormat = wgpu::TextureFormat::RGB10A2Unorm;
++inline constexpr wgpu::TextureFormat GlowBufferFormat = wgpu::TextureFormat::RGBA16Float; // patch 0041
+ 
+ struct GraphicsConfig {
+   wgpu::TextureFormat depthFormat;
+   uint32_t msaaSamples;
+   uint16_t textureAnisotropy;
+   bool normalBuffer = false;
++  bool glowBuffer = false; // patch 0041
+ };
+ struct TextureWithSampler {
+   wgpu::Texture texture;
+@@ -52,6 +54,7 @@ extern TextureWithSampler g_frameBuffer;
+ extern TextureWithSampler g_frameBufferResolved;
+ extern TextureWithSampler g_depthBuffer;
+ extern TextureWithSampler g_normalBuffer;
++extern TextureWithSampler g_glowBuffer;
+ extern wgpu::Instance g_instance;
+ extern wgpu::AdapterInfo g_adapterInfo;
+ extern bool g_hasCoreFeatures;
+@@ -65,6 +68,7 @@ void shutdown();
+ void resize_efb(uint32_t width, uint32_t height);
+ TextureWithSampler create_render_texture(uint32_t width, uint32_t height, bool multisampled);
+ bool enable_normal_buffer();
++bool enable_glow_buffer(); // patch 0041
+ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source);
+ void set_resampler(AuroraSampler sampler) noexcept;
+ AuroraSampler get_resampler() noexcept;

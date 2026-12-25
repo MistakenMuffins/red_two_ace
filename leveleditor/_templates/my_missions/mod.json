@@ -1,0 +1,8 @@
+{
+  "name": "My Missions",
+  "id": "my_missions",
+  "type": "missions",
+  "version": "0.1.0",
+  "description": "Custom missions: each one is a folder in levels\\ (level.json, scripts, assets), listed in the Custom Missions room.",
+  "dependencies": []
+}

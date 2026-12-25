@@ -10,13 +10,19 @@ namespace rt {
 // command list was processed (the caller posts it with a DSP interrupt).
 bool musyxDspMail(u32 mail, u32& reply);
 std::string musyxDspStats();  // lists and voice frames since the last call
+std::string runningSoundsText();  // play_mode.cpp: the running 3D sounds by sound, for the sound watch (musyx_dsp.cpp)
 // The discrete channels of an output block the DSP wrote (5.1 / 7.1 output), found by the AI
 // DMA's stereo data (nullptr: not one of the last few blocks, or not 160 frames): per frame
 // FL, FR, rear L, rear R (5.1's surround pair: the whole rear), back L, back R, side L, side R
 // (7.1). Center and LFE are not in the game's mix (MusyX pans between front L and R).
 const s16* musyxDiscreteBlock(const u8* stereo, u32 frames);
 
-u8* aramBase();  // hw.cpp: the 16 MiB of ARAM
+// hw.cpp: host ARAM = the game's 16 MiB, then the sample memory (sound_memory.cpp), DSP only, with no
+// fixed size: reserved up front, committed as it fills, so aramBase() never moves.
+u8* aramBase();
+u32 aramGameSize();        // 16 MiB: where the sample memory starts (the game's DMA stays below it)
+u32 aramSize();            // bytes committed (readable from aramBase())
+bool aramCommit(u32 end);  // make [0, end) readable and writable; false: no host memory
 void aiTraceEvent(char kind, u32 v);  // hw.cpp: R2_AI_LOG's audio event trail
 
 namespace audio {

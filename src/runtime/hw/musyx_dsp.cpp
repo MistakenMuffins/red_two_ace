@@ -17,6 +17,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <string>
+#include <vector>
 
 #include "../runtime.h"
 
@@ -111,10 +114,8 @@ struct DiscreteBlock {
 DiscreteBlock s_blocks[8];
 int s_blockNext = 0;
 
-u8* aram() { return aramBase(); }
-constexpr u32 kAramMask = 0x00FFFFFF;
 
-u8* mem(u32 a, u32 len) { return physPtr(a & 0x01FFFFFF, len); }
+u8* mem(u32 a, u32 len) { return physPtr(a & 0x3FFFFFFF, len); }
 u16 be16(const u8* p) { return u16(p[0] << 8 | p[1]); }
 s32 be32s(const u8* p) { return s32(u32(p[0]) << 24 | u32(p[1]) << 16 | u32(p[2]) << 8 | p[3]); }
 void put32(u8* p, s32 v) {
@@ -155,16 +156,19 @@ struct Voice {
 
 // One sample from ARAM through the accelerator, advancing (and looping) the address.
 s16 fetch(Voice& v) {
-    const u8* ar = aram();
+    // ARAM: the game's 16 MiB and the sample memory above it (hw.cpp); zero past what is committed
+    const u8* ar = aramBase();
+    const u32 arSize = aramSize();
+    auto aramAt = [&](u32 x) -> u8 { return x < arSize ? ar[x] : 0; };
     u32 a = v.cur();
     s32 val = 0;
     switch (v.w[PB_FORMAT]) {
     case 0x00: {  // ADPCM: nibble addresses, 8-byte frames (header byte + 14 nibbles)
         if ((a & 15) == 0) {
-            v.w[PB_PS] = ar[(a >> 1) & kAramMask];
+            v.w[PB_PS] = aramAt(a >> 1);
             a += 2;
         }
-        const u8 byte = ar[(a >> 1) & kAramMask];
+        const u8 byte = aramAt(a >> 1);
         int nib = (a & 1) ? (byte & 15) : (byte >> 4);
         if (nib >= 8) nib -= 16;
         const u16 ps = v.w[PB_PS];
@@ -178,12 +182,12 @@ s16 fetch(Voice& v) {
         break;
     }
     case 0x0A: {  // PCM16: sample addresses
-        const u8* p = ar + ((a * 2) & kAramMask);
+        const u8 p[2] = {aramAt(a * 2), aramAt(a * 2 + 1)};
         val = clamp16((s64(s16(be16(p))) * v.w[PB_GAIN]) >> 11);
         break;
     }
     case 0x19:  // PCM8: byte addresses
-        val = clamp16(s64(s8(ar[a & kAramMask])) * v.w[PB_GAIN]);
+        val = clamp16(s64(s8(aramAt(a))) * v.w[PB_GAIN]);
         break;
     default:
         val = 0;
@@ -309,6 +313,57 @@ void voiceLogFlush() {
              s.vbl, s.vbr, *ov ? " overlaps" : "", ov);
     }
     s_seenCount = 0;
+}
+
+// The sound watch (a sound cut hunt, 2026-12-21: sound effects and music went quiet in a busy custom level while the
+// voice lines played on). MusyX was started with 56 voices (SoundSystemInit? 7FD49254: sndInit(56 voices, 40 music,
+// 32 sfx, 1 studio)); the voice lines' streams take voices too. Once a second: the most voices playing in one list (PB
+// state 1) and of those the audible ones (envelope and a bus volume above 0: a voice held silent still takes a place).
+// At 32 the sound effects have every voice MusyX gives them (new ones get none). Logged with the running 3D sounds
+// (play_mode.cpp runningSoundsText) when the voices reach that (at most every 10 s, and once when it clears), and every
+// second with R2_SOUND_LOG=1. (A 3D sound MusyX does not start, SndEmitterAddEx -1, is no sign: it also refuses ones
+// out of their range.)
+constexpr int kMusyxVoices = 56, kMusyxSfxVoices = 32;
+int s_watchPlaying = 0, s_watchAudible = 0, s_watchLists = 0;
+struct WatchVoice {
+    u32 end = 0;  // the sample's end address: which sound it is
+    bool loop = false;
+};
+std::vector<WatchVoice> s_watchListVoices, s_watchPeakVoices;  // the list being run, the fullest list this second
+// the fullest list's voices by sample: "loops 20, one-shots 12: 8 x loop 01A2B3C, ..."
+std::string watchVoicesText() {
+    std::map<std::pair<u32, bool>, int> by;
+    int loops = 0;
+    for (const WatchVoice& v : s_watchPeakVoices) by[{v.end, v.loop}]++, loops += v.loop;
+    std::vector<std::pair<int, std::pair<u32, bool>>> top;
+    for (const auto& [k, n] : by) top.push_back({n, k});
+    std::sort(top.rbegin(), top.rend());
+    std::string out = "loops " + std::to_string(loops) + ", one-shots " + std::to_string(int(s_watchPeakVoices.size()) - loops);
+    for (size_t i = 0; i < top.size() && i < 10; i++) {
+        char b[48];
+        snprintf(b, sizeof b, "%s%d x %s %07X", i ? ", " : ": ", top[i].first, top[i].second.second ? "loop" : "once",
+                 top[i].second.first);
+        out += b;
+    }
+    return out;
+}
+bool s_watchTrouble = false;
+u64 s_watchSaidList = 0;
+void soundWatchList(int playing, int audible) {
+    if (playing >= s_watchPlaying) s_watchPeakVoices = s_watchListVoices;
+    s_watchPlaying = std::max(s_watchPlaying, playing), s_watchAudible = std::max(s_watchAudible, audible);
+    if (++s_watchLists < 200) return;  // (a list each 5 ms)
+    static const bool every = envFlag("R2_SOUND_LOG");
+    const bool trouble = s_watchPlaying >= kMusyxSfxVoices;
+    if (every || (trouble && s_lists - s_watchSaidList >= 2000) || (!trouble && s_watchTrouble)) {
+        logf("sound", "sound watch: voices playing up to %d (%d audible; sound effects get %d of %d)%s; %s; voices: %s",
+             s_watchPlaying, s_watchAudible, kMusyxSfxVoices, kMusyxVoices,
+             trouble ? ": FULL, new sound effects get none" : s_watchTrouble ? " (fine again)" : "", runningSoundsText().c_str(),
+             watchVoicesText().c_str());
+        if (trouble) s_watchSaidList = s_lists;
+        s_watchTrouble = trouble;
+    }
+    s_watchPlaying = s_watchAudible = s_watchLists = 0;
 }
 
 void processVoice(u32 pbAddr) {
@@ -477,13 +532,25 @@ void runList(u32 addr) {
             addr += 2 * 3;
             const u8* q = mem(addr, 2);
             if (q && be16(q) == 3) addr += 2;
+            int playing = 0, audible = 0;
+            s_watchListVoices.clear();
             for (int n = 0; pb && n < 256; n++) {
                 const u8* h = mem(pb, 4);
                 if (!h) break;
                 const u32 next = u32(be16(h)) << 16 | be16(h + 2);
                 processVoice(pb);
+                if (const u8* w = mem(pb, PB_WORDS * 2); w && be16(w + 2 * PB_STATE) == 1) {
+                    playing++;
+                    s_watchListVoices.push_back({u32(be16(w + 2 * PB_END_HI)) << 16 | be16(w + 2 * PB_END_LO),
+                                                 be16(w + 2 * PB_LOOP_FLAG) != 0});
+                    if (be16(w + 2 * PB_VE_VOL) &&
+                        (be16(w + 2 * PB_VL) | be16(w + 2 * PB_VR) | be16(w + 2 * PB_VBL) | be16(w + 2 * PB_VBR) |
+                         be16(w + 2 * PB_VAL) | be16(w + 2 * PB_VAR)))
+                        audible++;
+                }
                 pb = next;
             }
+            soundWatchList(playing, audible);
             break;
         }
         case 3:  // PROCESS without PB_ADDR: nothing to do

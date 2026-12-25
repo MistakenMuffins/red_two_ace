@@ -36,48 +36,50 @@
 #include <unistd.h>
 #endif
 
+#include "lang.h"
 #include "runtime.h"
 #include "settings.h"
 #include "update.h"
 
 // Red Two's application on Discord (discord.com/developers/applications): its name is what the
 // profile says is being played, its Rich Presence art asset "icon" the picture (CMake
-// R2_DISCORD_APP_ID; empty: no Rich Presence). R2_DISCORD_INVITE: the server's invite (a button).
+// R2_DISCORD_APP_ID; empty: no Rich Presence).
 #ifndef R2_DISCORD_APP_ID
 #define R2_DISCORD_APP_ID ""
-#endif
-#ifndef R2_DISCORD_INVITE
-#define R2_DISCORD_INVITE ""
 #endif
 
 namespace rt::discord {
 
-// The level resources' missions, by number (lNN in lvlPackNN.dir). The game's own list of them
-// (in MEM1 once the front end has loaded: "01_DS1", "02_ISON", "03_HOTH", "04_MAW", "05_RAZOR",
-// "06_KOTHLIS", "07_PREFSBELT", "08_BESPIN", "09_ENDOR", "10_DS2", "11_ESCAPE", "12_ASTEROIDS",
-// "13_ENDURANCE", "14_DEFENCE", "15_YAVIN") goes by the same numbers: test runs read l01 for Death
-// Star Attack, l03 for Battle of Hoth and l04 for Prisons of the Maw (R2_DVD_LOG). l16 and l17
-// are missions not in that list (unnamed here); l18-l21 the hangars of the four craft groups
-// (mission ids 18-21, 0x7FD80AC0), l22 the front end (boot, title, menus), l00, l23 and l26
-// not seen yet.
+// The level resources' missions, by number (lNN in lvlPackNN.dir). The main missions and the first
+// two bonus missions go by the order of the game's own list (in MEM1 once the front end has loaded:
+// "01_DS1", "02_ISON", "03_HOTH", "04_MAW", "05_RAZOR", "06_KOTHLIS", "07_PREFSBELT", "08_BESPIN",
+// "09_ENDOR", "10_DS2", "11_ESCAPE", "12_ASTEROIDS", "13_ENDURANCE", "14_DEFENCE", "15_YAVIN"); the
+// later ones do not: test runs loading each from SELECT MISSION (2026-12-06, issue #78's card) read
+// l12 The Asteroid Field, l15 Endurance, l16 Triumph of the Empire, l17 Revenge on Yavin (the log
+// had called Endurance "Revenge on Yavin") and l00 Tatooine Training (left of Death Star Attack in
+// the main row; no hangar). l14 is loaded for Strike at the Core's ending; l18-l21 are the hangars
+// of the four craft groups (mission ids 18-21, 0x7FD80AC0), l22 the front end (boot, title,
+// menus); l13, l23 and l26 not seen yet.
 const char* missionName(int level) {
     static constexpr const char* kNames[] = {
-        "",                      // l00
-        "Death Star Attack",     // l01 01_DS1
-        "Ison Corridor Ambush",  // l02 02_ISON
-        "Battle of Hoth",        // l03 03_HOTH
-        "Prisons of the Maw",    // l04 04_MAW
-        "Razor Rendezvous",      // l05 05_RAZOR
-        "Vengeance on Kothlis",  // l06 06_KOTHLIS
+        "Tatooine Training",       // l00
+        "Death Star Attack",       // l01 01_DS1
+        "Ison Corridor Ambush",    // l02 02_ISON
+        "Battle of Hoth",          // l03 03_HOTH
+        "Prisons of the Maw",      // l04 04_MAW
+        "Razor Rendezvous",        // l05 05_RAZOR
+        "Vengeance on Kothlis",    // l06 06_KOTHLIS
         "Imperial Academy Heist",  // l07 07_PREFSBELT (Prefsbelt IV)
-        "Raid on Bespin",        // l08 08_BESPIN
-        "Battle of Endor",       // l09 09_ENDOR
-        "Strike at the Core",    // l10 10_DS2
-        "Death Star Escape",     // l11 11_ESCAPE
-        "The Asteroid Field",    // l12 12_ASTEROIDS
-        "Endurance",             // l13 13_ENDURANCE
-        "Triumph of the Empire",  // l14 14_DEFENCE
-        "Revenge on Yavin",      // l15 15_YAVIN
+        "Raid on Bespin",          // l08 08_BESPIN
+        "Battle of Endor",         // l09 09_ENDOR
+        "Strike at the Core",      // l10 10_DS2
+        "Death Star Escape",       // l11 11_ESCAPE
+        "The Asteroid Field",      // l12 12_ASTEROIDS
+        "",                        // l13
+        "Strike at the Core",      // l14 (its ending)
+        "Endurance",               // l15
+        "Triumph of the Empire",   // l16
+        "Revenge on Yavin",        // l17
     };
     return level >= 0 && level < int(std::size(kNames)) ? kNames[level] : "";
 }
@@ -85,7 +87,7 @@ const char* missionName(int level) {
 namespace {
 
 constexpr int kFirstHangar = 18, kLastHangar = 21;  // (22: the front end)
-bool isMission(int level) { return level >= 1 && level < kFirstHangar; }
+bool isMission(int level) { return level >= 0 && level < kFirstHangar; }
 
 std::atomic<bool> s_launcher{false};
 std::atomic<int> s_phase{int(Phase::FrontEnd)};
@@ -320,7 +322,6 @@ std::string activity(std::string& said) {
     if (const std::int64_t t = s_gameStart.load(); !launcher && t) a += ",\"timestamps\":{\"start\":" + std::to_string(t) + "}";
     a += ",\"assets\":{\"large_image\":\"icon\",\"large_text\":" + json(std::string("Red Two ") + update::version()) + "}";
     a += ",\"buttons\":[{\"label\":\"Get Red Two\",\"url\":\"https://github.com/gminustwo/red_two\"}";
-    if (*R2_DISCORD_INVITE) a += ",{\"label\":\"Join the Discord\",\"url\":" + json(R2_DISCORD_INVITE) + "}";
     a += "]}";
     return a;
 }
@@ -485,18 +486,17 @@ void gameFrame(Phase phase) {
 }
 
 void setLevel(int level) { s_level = level; }
-
-const char* invite() { return R2_DISCORD_INVITE; }
+int level() { return s_level.load(); }
 
 std::string statusText() {
     switch (Status(s_status.load())) {
-    case Status::Unavailable: return "Not available in this build.";
-    case Status::TestRun: return "Off in automated test runs.";
-    case Status::Off: return "Off: nothing goes to Discord.";
-    case Status::Looking: return "The Discord app is not running on this PC (Red Two looks again every 20 s).";
-    case Status::Connecting: return "Connecting to the Discord app...";
-    case Status::Shown: return "Shown on your Discord profile.";
-    case Status::Refused: return "The Discord app did not take the connection (the log says why).";
+    case Status::Unavailable: return lang::text("DISCORD_UNAVAILABLE");
+    case Status::TestRun: return lang::text("DISCORD_TEST_RUN");
+    case Status::Off: return lang::text("DISCORD_OFF");
+    case Status::Looking: return lang::text("DISCORD_LOOKING");
+    case Status::Connecting: return lang::text("DISCORD_CONNECTING");
+    case Status::Shown: return lang::text("DISCORD_SHOWN");
+    case Status::Refused: return lang::text("DISCORD_REFUSED");
     }
     return "";
 }

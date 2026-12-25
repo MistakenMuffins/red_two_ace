@@ -1,19 +1,35 @@
 # Configure and build from any shell: imports the MSVC environment (headers, libraries,
 # linker) and compiles with clang-cl.
-#   powershell -ExecutionPolicy Bypass -File tools\build.ps1 [-Disc <game.rvz|.iso>] [-Configure] [-Target red_two]
+#   powershell -ExecutionPolicy Bypass -NoExit -File tools\build.ps1 [-Disc <game.rvz|.iso>] [-Configure] [-Target red_two]
 # -Disc: the user's disc image (or main.dol) to recompile; CMake remembers it (R2_DOL).
 # -BuildDir: another build tree (default build\windows, the one the player runs); -CMakeArgs:
 # extra -D options when that tree is configured.
+# A red_two.exe still running from the build tree is closed first (it would lock the link).
+# The window stays open at the end (success or error) so the messages can be read; -NoPause
+# skips that (scripts, CI). The build's output is also saved to debug\build-log.txt.
 param(
-    [string]$Disc = "",
+    [string]$Disc = "game.rvz",
     [switch]$Configure,
     [string]$Target = "",
     [string]$Config = "RelWithDebInfo",
     [string]$ClangCl = "",
     [string]$BuildDir = "",
-    [string[]]$CMakeArgs = @()
+    [string[]]$CMakeArgs = @(),
+    [switch]$NoPause
 )
 $ErrorActionPreference = "Stop"
+function Wait-BeforeClose {
+    if ($NoPause) { return }
+    Write-Host ""
+    Read-Host "Press Enter to close" | Out-Null
+}
+# any error: show it and keep the window open
+trap {
+    Write-Host ""
+    Write-Host "ERROR: $_" -ForegroundColor Red
+    Wait-BeforeClose
+    exit 1
+}
 $root = Split-Path -Parent $PSScriptRoot
 $build = if ($BuildDir) { $BuildDir } else { Join-Path $root "build\windows" }
 
@@ -69,5 +85,39 @@ if ($Configure -or -not (Test-Path "$build\build.ninja")) {
     cmake @args
     if ($LASTEXITCODE) { throw "configure failed" }
 }
-if ($Target) { cmake --build $build --target $Target } else { cmake --build $build }
-if ($LASTEXITCODE) { throw "build failed" }
+# A game still running from this build tree locks red_two.exe and the link fails ("permission
+# denied"): close it first.
+$running = Get-Process red_two -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -and $_.Path.StartsWith((Resolve-Path $build).Path, [StringComparison]::OrdinalIgnoreCase)
+}
+if ($running) {
+    Write-Host "closing the running game (red_two.exe) so the build can replace it"
+    $running | Stop-Process -Force
+    $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+    # (closed on purpose: its running marker would read as a crash at the next start, crash_report.h)
+    $running | ForEach-Object { Remove-Item (Join-Path (Split-Path $_.Path) "User\logs\running.txt") -ErrorAction SilentlyContinue }
+}
+# (through cmd so the compiler's errors, on stderr, are shown and saved like the rest)
+$logDir = Join-Path $root "debug"
+if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
+$log = Join-Path $logDir "build-log.txt"
+$targetArg = if ($Target) { "--target $Target" } else { "" }
+cmd /c "cmake --build `"$build`" $targetArg 2>&1" | Tee-Object -FilePath $log
+if ($LASTEXITCODE) { throw "build failed (the errors are above, and in $log)" }
+# leveleditor\ is copied to the build only where a file is missing (tools\copy_missing.cmake), so a file the game
+# wrote into the build's copy (the editor's TAKE PICTURES: images\pics) is in no source folder and a new build tree
+# lacks it: name those, to copy into leveleditor\ (maps in custom_levels\levels are the player's, left out)
+$srcEd = Join-Path $root "leveleditor"; $dstEd = Join-Path $build "leveleditor"
+if ((Test-Path $srcEd) -and (Test-Path $dstEd)) {
+    $only = Get-ChildItem $dstEd -Recurse -File | ForEach-Object { $_.FullName.Substring($dstEd.Length + 1) } |
+        Where-Object { $_ -notlike "custom_levels\levels\*" -and -not (Test-Path -LiteralPath (Join-Path $srcEd $_)) }
+    if ($only) {
+        Write-Host ""
+        Write-Host "Only in the build's leveleditor\ (copy into leveleditor\ to keep them):" -ForegroundColor Yellow
+        $only | Select-Object -First 20 | ForEach-Object { Write-Host "  $_" }
+        if (@($only).Count -gt 20) { Write-Host "  ... and $(@($only).Count - 20) more" }
+    }
+}
+Write-Host ""
+Write-Host "Build finished." -ForegroundColor Green
+Wait-BeforeClose

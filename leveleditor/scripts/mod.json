@@ -1,0 +1,6 @@
+{
+  "id": "scripts",
+  "name": "Level Scripts",
+  "version": "0.1.0",
+  "description": "Scripts the custom levels' objects follow. default_ai.lua is the default AI controller every placed object gets in a play test (PLAY SCENE / FLY): flight groups with no path of their own circle on their spot and break off to fight enemies that come near; everything else keeps the game's own AI. Built in (leveleditor\\scripts): always on, not on the MODS page."
+}

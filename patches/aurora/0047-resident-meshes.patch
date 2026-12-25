@@ -1,0 +1,295 @@
+diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -154,6 +154,24 @@
+ #define GX_AURORA_SET_GLOW 0x0043
+ 
+ /**
++ * Resident meshes (Red Two, patch 0047): a mesh's vertices (packed in a vertex format whose
++ * attributes are all GX_DIRECT) and u16 triangle indices go to the GPU once, into regions kept
++ * between frames, and are then drawn by key with the state of the moment (matrices, lights, TEV).
++ * The data pointed to must stay valid until a GX_AURORA_RESIDENT_FREE of the key has been
++ * processed: a mesh the regions have no room for is drawn from it each frame instead.
++ *
++ * GX_AURORA_RESIDENT_MESH: u32 key (not 0), u64 vertex data, u32 vertex bytes, u32 vertex count,
++ *   u64 index data (host-endian u16, each below the vertex count), u32 index count (a multiple
++ *   of 3). A key already held is left as it is.
++ * GX_AURORA_RESIDENT_FREE: u32 key (0: every mesh). Its space is reused a few frames later.
++ * GX_AURORA_DRAW_RESIDENT: u8 draw opcode (vtxfmt | GX_TRIANGLES), u32 key. The format's vertex
++ *   size must match the mesh's (vertex bytes / vertex count), else nothing is drawn.
++ */
++#define GX_AURORA_RESIDENT_MESH 0x0044
++#define GX_AURORA_RESIDENT_FREE 0x0045
++#define GX_AURORA_DRAW_RESIDENT 0x0046
++
++/**
+  * Asynchronous readback of EFB points.
+  *
+  * Command format:
+diff --git a/lib/gfx/frame.cpp b/lib/gfx/frame.cpp
+--- a/lib/gfx/frame.cpp
++++ b/lib/gfx/frame.cpp
+@@ -428,10 +428,10 @@
+   createBuffer(g_resources.uniformBuffer, wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, UniformBufferSize,
+                "Shared Uniform Buffer");
+   createBuffer(g_resources.vertexBuffer,
+-               wgpu::BufferUsage::Storage | wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, VertexBufferSize,
+-               "Shared Vertex Buffer");
+-  createBuffer(g_resources.indexBuffer, wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, IndexBufferSize,
+-               "Shared Index Buffer");
++               wgpu::BufferUsage::Storage | wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst,
++               VertexBufferSize + ResidentVertexSize, "Shared Vertex Buffer");  // (patch 0047: + resident meshes)
++  createBuffer(g_resources.indexBuffer, wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst,
++               IndexBufferSize + ResidentIndexSize, "Shared Index Buffer");
+   createBuffer(g_resources.storageBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, StorageBufferSize,
+                "Shared Storage Buffer");
+   for (size_t i = 0; i < g_stagingBuffers.size(); ++i) {
+diff --git a/lib/gfx/resources.hpp b/lib/gfx/resources.hpp
+--- a/lib/gfx/resources.hpp
++++ b/lib/gfx/resources.hpp
+@@ -12,6 +12,10 @@
+ inline constexpr uint64_t IndexBufferSize = 5242880;     // 5 MiB
+ inline constexpr uint64_t StorageBufferSize = 20971520; // 20 MiB
+ inline constexpr uint64_t TextureUploadSize = 25165824; // 24 MiB
++// patch 0047: resident meshes (GX_AURORA_RESIDENT_MESH), kept between frames in the vertex and index
++// buffers after their per-frame part (the GPU buffers only: they are not staged)
++inline constexpr uint64_t ResidentVertexSize = 33554432; // 32 MiB
++inline constexpr uint64_t ResidentIndexSize = 8388608;   // 8 MiB
+ 
+ namespace detail {
+ struct Resources {
+diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -13,6 +13,7 @@
+ #include "shader_info.hpp"
+ #include "texture.hpp"
+ #include "uber.hpp"
++#include "../webgpu/gpu.hpp"
+ 
+ #include <tracy/Tracy.hpp>
+ 
+@@ -24,6 +25,7 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <span>
++#include <unordered_map>
+ #include <vector>
+ 
+ namespace aurora::gx::fifo {
+@@ -178,6 +180,125 @@
+ };
+ DrawCache sDrawCache;
+ 
++// patch 0047: resident meshes (GX_AURORA_RESIDENT_MESH). Each region is a first-fit heap; freed space
++// is reused only kResidentQuarantine frames later (a frame still in flight may draw from it, and a
++// queue write lands before the next submit).
++constexpr u64 kResidentQuarantine = 3;
++struct ResidentHeap {
++  struct Block {
++    u32 offset, size;
++  };
++  std::vector<Block> free; // by offset, neighbours merged
++  struct Pending {
++    Block block;
++    u64 frame;
++  };
++  std::vector<Pending> pending;
++  bool ready = false;
++
++  void init(u32 base, u32 size) {
++    free = {{base, size}};
++    pending.clear();
++    ready = true;
++  }
++  bool alloc(u32 size, Block& out) {
++    for (auto it = free.begin(); it != free.end(); ++it) {
++      if (it->size < size) {
++        continue;
++      }
++      out = {it->offset, size};
++      it->offset += size;
++      it->size -= size;
++      if (it->size == 0) {
++        free.erase(it);
++      }
++      return true;
++    }
++    return false;
++  }
++  void give_back(Block b) {
++    auto it = std::lower_bound(free.begin(), free.end(), b.offset,
++                               [](const Block& x, u32 off) { return x.offset < off; });
++    it = free.insert(it, b);
++    if (it + 1 != free.end() && it->offset + it->size == (it + 1)->offset) {
++      it->size += (it + 1)->size;
++      free.erase(it + 1);
++    }
++    if (it != free.begin() && (it - 1)->offset + (it - 1)->size == it->offset) {
++      (it - 1)->size += it->size;
++      free.erase(it);
++    }
++  }
++  void end_frame(u64 frame) {
++    std::erase_if(pending, [&](const Pending& p) {
++      if (frame < p.frame + kResidentQuarantine) {
++        return false;
++      }
++      give_back(p.block);
++      return true;
++    });
++  }
++};
++struct ResidentMesh {
++  ResidentHeap::Block vtx{}, idx{};
++  bool onGpu = false;
++  const u8* vtxData = nullptr; // (drawn from these when it did not fit)
++  const u16* idxData = nullptr;
++  u32 vtxBytes = 0, vtxCount = 0, idxCount = 0;
++};
++ResidentHeap sResidentVtx, sResidentIdx;
++std::unordered_map<u32, ResidentMesh> sResident;
++u64 sResidentFrame = 0;
++
++void resident_write(const wgpu::Buffer& buffer, u32 offset, const void* data, u32 size) {
++  if (size % 4 == 0) {
++    webgpu::g_queue.WriteBuffer(buffer, offset, data, size);
++    return;
++  }
++  std::vector<u8> padded(AURORA_ALIGN(size, 4), 0); // (queue writes are whole words)
++  std::memcpy(padded.data(), data, size);
++  webgpu::g_queue.WriteBuffer(buffer, offset, padded.data(), padded.size());
++}
++
++void resident_free(ResidentMesh& m) {
++  if (m.onGpu) {
++    sResidentVtx.pending.push_back({m.vtx, sResidentFrame});
++    sResidentIdx.pending.push_back({m.idx, sResidentFrame});
++  }
++}
++
++void resident_load(u32 key, const u8* vtxData, u32 vtxBytes, u32 vtxCount, const u16* idxData, u32 idxCount) {
++  if (key == 0 || sResident.contains(key)) {
++    return;
++  }
++  if (!sResidentVtx.ready) {
++    sResidentVtx.init(gfx::VertexBufferSize, gfx::ResidentVertexSize);
++    sResidentIdx.init(gfx::IndexBufferSize, gfx::ResidentIndexSize);
++  }
++  ResidentMesh m{.vtxData = vtxData, .idxData = idxData, .vtxBytes = vtxBytes, .vtxCount = vtxCount,
++                 .idxCount = idxCount};
++  const auto& res = gfx::detail::resources();
++  const u32 idxBytes = idxCount * sizeof(u16);
++  if (vtxBytes != 0 && idxCount != 0 && sResidentVtx.alloc(AURORA_ALIGN(vtxBytes, 16), m.vtx)) {
++    if (sResidentIdx.alloc(AURORA_ALIGN(idxBytes, 4), m.idx)) {
++      resident_write(res.vertexBuffer, m.vtx.offset, vtxData, vtxBytes);
++      resident_write(res.indexBuffer, m.idx.offset, idxData, idxBytes);
++      m.onGpu = true;
++    } else {
++      sResidentVtx.give_back(m.vtx); // (never used: no wait)
++    }
++  }
++  if (!m.onGpu) {
++    static bool logged = false;
++    if (!logged) {
++      logged = true;
++      Log.warn("resident meshes: no room for {} vertex bytes, {} indices; drawn from its data each frame", vtxBytes,
++               idxCount);
++    }
++  }
++  sResident.emplace(key, m);
++}
++
+ FogRangeLutKey fog_range_lut_key() noexcept {
+   const auto& state = g_gxState.fog;
+   const f32 logicalWidth = std::max(g_gxState.logicalViewport.width, 1.f);
+@@ -1531,6 +1652,78 @@
+     if (indexCount != 0) {
+       push_gx_draw(prim, fmt, vtxCount, vertRange, idxRange, indexCount);
+     }
++  } else if (subCmd == GX_AURORA_RESIDENT_MESH) {
++    const u32 key = reader.read<u32>();
++    const auto* vtxData = reinterpret_cast<const u8*>(reader.read<u64>());
++    const u32 vtxBytes = reader.read<u32>();
++    const u32 vtxCount = reader.read<u32>();
++    const auto* idxData = reinterpret_cast<const u16*>(reader.read<u64>());
++    const u32 idxCount = reader.read<u32>();
++    if (vtxCount != 0 && vtxCount <= 0xFFFF && idxCount % 3 == 0) {
++      resident_load(key, vtxData, vtxBytes, vtxCount, idxData, idxCount);
++    }
++  } else if (subCmd == GX_AURORA_RESIDENT_FREE) {
++    const u32 key = reader.read<u32>();
++    if (key == 0) {
++      for (auto& [k, m] : sResident) {
++        resident_free(m);
++      }
++      sResident.clear();
++    } else if (const auto it = sResident.find(key); it != sResident.end()) {
++      resident_free(it->second);
++      sResident.erase(it);
++    }
++  } else if (subCmd == GX_AURORA_DRAW_RESIDENT) {
++    ZoneScopedN("DRAW_RESIDENT");
++    const u8 cmd = reader.read<u8>();
++    const u32 key = reader.read<u32>();
++    const GXVtxFmt fmt = static_cast<GXVtxFmt>(cmd & CP_VAT_MASK);
++    const GXPrimitive prim = static_cast<GXPrimitive>(cmd & CP_OPCODE_MASK);
++    const auto it = sResident.find(key);
++    const u32 vtxSize = g_gxState.lastVtxFmt == fmt ? g_gxState.lastVtxSize : calc_vtx_size(fmt);
++    if (it == sResident.end() || prim != GX_TRIANGLES || it->second.vtxCount * vtxSize != it->second.vtxBytes) {
++      static bool logged = false;
++      if (!logged) {
++        logged = true;
++        Log.warn("GX_AURORA_DRAW_RESIDENT: mesh {:08X} {} (vertex size {}): not drawn", key,
++                 it == sResident.end() ? "unknown" : "of another format or primitive", vtxSize);
++      }
++      return;
++    }
++    const ResidentMesh& m = it->second;
++    // the widescreen scales as draw_prim sets them (a perspective view's come from the projection alone)
++    if (g_gxState.projType != GX_ORTHOGRAPHIC) {
++      const auto ps = widescreen_scale(fmt, nullptr, 0, vtxSize, prim);
++      if (ps.x != g_gxState.projXScale || ps.y != g_gxState.projYScale || ps.xOffset != g_gxState.projXOffsetScale ||
++          ps.xAdd != g_gxState.projXAdd || ps.yAdd != g_gxState.projYAdd) {
++        g_gxState.projXScale = ps.x;
++        g_gxState.projYScale = ps.y;
++        g_gxState.projXOffsetScale = ps.xOffset;
++        g_gxState.projXAdd = ps.xAdd;
++        g_gxState.projYAdd = ps.yAdd;
++        g_gxState.dirty |= DirtyUniform;
++      }
++    }
++    const u32 idxBytes = m.idxCount * sizeof(u16);
++    gfx::Range vertRange, idxRange;
++    if (m.onGpu) {
++      if (!gfx::frame_has_room(64 * 1024, 64 * 1024, 64 * 1024, 64 * 1024)) {
++        gfx::note_dropped_draw();
++        return;
++      }
++      vertRange = {m.vtx.offset, m.vtxBytes};
++      idxRange = {m.idx.offset, idxBytes};
++    } else {
++      if (!gfx::frame_has_room(m.vtxBytes + 64 * 1024, idxBytes + 64 * 1024, 64 * 1024, 64 * 1024)) {
++        gfx::note_dropped_draw();
++        return;
++      }
++      vertRange = gfx::push_verts(m.vtxData, m.vtxBytes, 4);
++      idxRange = gfx::push_indices(reinterpret_cast<const u8*>(m.idxData), idxBytes, 4);
++    }
++    push_gx_draw(prim, fmt, static_cast<u16>(m.vtxCount), vertRange, idxRange, m.idxCount);
++    // (never merged with: its ranges are not the frame's)
++    sDrawCache.lastDrawFmt = GX_MAX_VTXFMT;
+   } else if (subCmd == GX_AURORA_DEBUG_GROUP_PUSH) {
+     auto label = reader.read_string();
+     gfx::push_debug_group(std::move(label));
+@@ -1562,6 +1755,10 @@
+   sDrawCache.uniformRange = {};
+   sDrawCache.fogRange = {};
+   sDrawCache.hasFogRange = false;
++  // patch 0047: a frame done, freed resident space comes closer to reuse
++  sResidentFrame++;
++  sResidentVtx.end_frame(sResidentFrame);
++  sResidentIdx.end_frame(sResidentFrame);
+ }
+ 
+ } // namespace aurora::gx::fifo

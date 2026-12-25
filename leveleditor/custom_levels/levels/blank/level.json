@@ -1,0 +1,19 @@
+{
+  "_about": "The Blank Test Level: nothing in it but you. Every field is optional. Keys starting with _ are comments.",
+  "name": "Blank Test Level",
+  "description": "An empty level to test custom levels: no craft until you press Play (Left Ctrl+B), the sky can be swapped.",
+  "_mode_help": "edit (the default): the level loads with no player craft, the camera shows it (Ctrl+E free cam). Left Ctrl+B or level.play() spawns the craft at player.start, again stops (the craft stays parked). play: the craft spawns with the level.",
+  "mode": "edit",
+  "author": "3DTwinkie",
+  "_host_help": "The game level it runs inside. 15 = Endurance (space, its sounds load, pausing works). 13 = the old TIE sound test stage (pausing crashes).",
+  "host": 15,
+  "_empty_help": "true: none of the host's own objects or mission scripts (an empty level). false: the host as the game made it.",
+  "empty": true,
+  "player": {
+    "craft": "xwing",
+    "_start_help": "Rename _start to start to move the player there. The first run logs where the host put you (debug\\lua.log / session log, tag level): copy those numbers. yaw 0 faces +z, 90 faces +x; pitch up is positive.",
+    "_start": { "x": 0, "y": 300, "z": 0, "yaw": 0, "pitch": 0 }
+  },
+  "_sky_help": "default = the host's own sky, none = no sky, or a name from sky.list() (the skyboxes the skybox thread adds).",
+  "sky": "default"
+}

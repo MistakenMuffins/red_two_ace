@@ -5,6 +5,7 @@
 // worker threads (a 64-pixel mip tail first, then the full texture). The bridge hands it each
 // texture's guest memory (gx_bridge.cpp, LOAD_TEXOBJ), so the hashes match Dolphin's.
 #include "mods.h"
+#include "lang.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -28,6 +29,7 @@
 
 #include "runtime.h"
 #include "settings.h"
+#include "gfx/glow.h"
 
 // Aurora internals (lib/gx/texture.hpp, which needs Aurora's private include paths): the same
 // definition, so the replacement counters can be logged.
@@ -138,24 +140,24 @@ std::string emptyPackNote(const std::string& dir) {
     }
     std::string note;
     const auto plural = [](size_t n, const char* one, const char* many) {
-        return std::to_string(n) + " " + (n == 1 ? one : many);
+        return lang::text(n == 1 ? one : many, {std::to_string(n)});
     };
     if (named)
-        note = plural(named, "texture file (tex1_...) is", "texture files (tex1_...) are") +
-               " in it, but none could be registered" + (unreadable ? "" : " (their names are not in Dolphin's format)");
+        note = plural(named, "MODS_TEXNOTE_NAMED_ONE", "MODS_TEXNOTE_NAMED_MANY") +
+               (unreadable ? "" : lang::text("MODS_TEXNOTE_NOT_DOLPHIN_NAMES"));
     else if (archives)
-        note = "it holds " + plural(archives, "archive", "archives") + " (" + archiveName +
-               (archives > 1 ? ", ..." : "") + "): unpack the pack into this folder";
+        note = lang::text("MODS_TEXNOTE_ARCHIVES", {plural(archives, "MODS_TEXNOTE_N_ARCHIVE", "MODS_TEXNOTE_N_ARCHIVES"),
+                                                    archiveName + (archives > 1 ? ", ..." : "")});
     else if (images)
-        note = "it holds " + plural(images, ".dds / .png file", ".dds / .png files") +
-               ", none named like a Dolphin texture (tex1_...)";
+        note = plural(images, "MODS_TEXNOTE_IMAGES_ONE", "MODS_TEXNOTE_IMAGES_MANY");
     else if (!folders && !other && !unreadable)
-        note = "the folder is empty";
+        note = lang::text("MODS_TEXNOTE_EMPTY");
     else
-        note = "no .dds or .png files in it (" + plural(folders, "folder", "folders") + ", " + plural(other, "other file", "other files") + ")";
+        note = lang::text("MODS_TEXNOTE_NO_IMAGES", {plural(folders, "MODS_TEXNOTE_N_FOLDER", "MODS_TEXNOTE_N_FOLDERS"),
+                                                     plural(other, "MODS_TEXNOTE_N_OTHER_FILE", "MODS_TEXNOTE_N_OTHER_FILES")});
     if (unreadable)
-        note += "; " + plural(unreadable, "folder", "folders") + " could not be read (" + unreadableName +
-                "): a path too long for Windows, or no permission";
+        note += lang::text("MODS_TEXNOTE_UNREADABLE",
+                           {plural(unreadable, "MODS_TEXNOTE_N_FOLDER", "MODS_TEXNOTE_N_FOLDERS"), unreadableName});
     return note;
 }
 
@@ -202,6 +204,7 @@ void load() {
 #endif
         aurora::texture::prefetch_replacements(budget);
     }
+    gfx::glow::reload();  // glow masks next to the packs' textures (gfx/glow.cpp)
 }
 
 }  // namespace
@@ -301,18 +304,61 @@ bool portable() {
     userDir();
     return s_portable;
 }
-std::string userDirNote() {
-    userDir();
-    return s_userDirNote;
-}
 #else
 bool portable() { return false; }
-std::string userDirNote() { return {}; }
 #endif
+
+namespace {
+std::string s_dataArg;     // --data=<folder> (setDataDir)
+std::string s_dataNote;    // the data folder given and by what, for the session log (userDirNote)
+bool s_dataGiven = false;  // userDir() is that folder
+
+// The data folder given from outside (--data, else RecompLauncher's RECOMPLAUNCHER_DATA), made if
+// missing; "" if none (or it cannot be made: then the usual folder, said in the log)
+std::string givenDataDir() {
+    std::string d = s_dataArg;
+    const char* from = "--data";
+    if (d.empty())
+        if (const char* e = getenv("RECOMPLAUNCHER_DATA"); e && *e) {  // (UTF-8: the process code page)
+            d = e;
+            from = "RecompLauncher's data folder";
+        }
+    if (d.empty()) return {};
+    std::error_code ec;
+    fs::create_directories(fs::path(std::u8string(d.begin(), d.end())), ec);
+    if (!fs::is_directory(fs::path(std::u8string(d.begin(), d.end())), ec)) {
+        s_dataNote = "user folder: cannot make " + d + " (" + from + "): the usual one instead";
+        return {};
+    }
+#ifdef _WIN32
+    if (d.back() != '\\' && d.back() != '/') d += '\\';
+#else
+    if (d.back() != '/') d += '/';
+#endif
+    s_dataNote = "user folder: " + d + " (" + from + ")";
+    s_dataGiven = true;
+    return d;
+}
+}  // namespace
+
+void setDataDir(const std::string& dir) { s_dataArg = dir; }
+bool dataDirGiven() {
+    userDir();
+    return s_dataGiven;
+}
+std::string userDirNote() {
+    userDir();
+#ifdef _WIN32
+    return s_dataNote.empty() ? s_userDirNote : s_dataNote;
+#else
+    return s_dataNote;
+#endif
+}
 
 std::string userDir() {
     static const std::string dir = [] {
-        std::string d;
+        std::string d = givenDataDir();
+        if (!d.empty()) return d;
 #ifdef _WIN32
         if (d = portableDir(); !d.empty()) return d;
 #endif
@@ -334,6 +380,27 @@ std::string userDir() {
     return dir;
 }
 
+std::string debugDir() {
+    static const std::string dir = [] {
+        namespace fs = std::filesystem;
+        std::string user = userDir();
+        if (user.empty()) user = "./";
+        std::error_code ec;
+        fs::path p = fs::absolute(fs::path(std::u8string(user.begin(), user.end())), ec);
+        for (int i = 0; i < 8 && !ec && !p.empty(); i++) {
+            if (fs::exists(p / "CMakeLists.txt", ec) && fs::exists(p / "src" / "runtime", ec)) {
+                const std::u8string u = (p / "debug").u8string();
+                return std::string(u.begin(), u.end()) + "/";
+            }
+            if (p == p.parent_path()) break;
+            p = p.parent_path();
+        }
+        return user + "debug/";
+    }();
+    return dir;
+}
+
+
 std::string texturesDir() {
     const std::string u = userDir();
 #ifdef _WIN32
@@ -341,6 +408,13 @@ std::string texturesDir() {
 #else
     return u.empty() ? std::string("textures/") : u + "textures/";
 #endif
+}
+
+// a release's game ID or their common GSW, with an optional ending (".txt")
+static bool namesTheGame(const std::string& name, const std::string& ending = {}) {
+    for (const ReleaseInfo& r : kReleases)
+        if (ieq(name, (r.id + ending).c_str())) return true;
+    return ieq(name, ("GSW" + ending).c_str());
 }
 
 std::vector<std::string> packFolders(const std::string& root) {
@@ -354,15 +428,20 @@ std::vector<std::string> packFolders(const std::string& root) {
             if (ieq(o, s.c_str())) return;
         out.push_back(s);
     };
-    if (fs::is_directory(r / "GSWE64", ec)) add(r / "GSWE64");
-    else if (fs::is_directory(r / "GSW", ec)) add(r / "GSW");
-    // marker files: <root>/<pack>/.../GSWE64.txt (or GSW.txt, all.txt) claims <root>/<pack>
+    // Dolphin names a pack's folder by the game ID (GSWE64 USA, GSWP64 Europe, ...: kReleases) or
+    // its first three letters (GSW). Packs match textures by their contents, which the releases
+    // mostly share: any Rogue Leader pack loads, whichever disc runs.
+    bool any = false;
+    for (const ReleaseInfo& rel : kReleases)
+        if (fs::is_directory(r / rel.id, ec)) add(r / rel.id), any = true;
+    if (!any && fs::is_directory(r / "GSW", ec)) add(r / "GSW");
+    // marker files: <root>/<pack>/.../GSWE64.txt (or another release's, GSW.txt, all.txt) claims <root>/<pack>
     for (fs::recursive_directory_iterator it(r, fs::directory_options::skip_permission_denied, ec), end; it != end;
          it.increment(ec)) {
         if (ec) break;
         if (!it->is_regular_file(ec)) continue;
         const std::string name = str(it->path().filename());
-        if (!ieq(name, "GSWE64.txt") && !ieq(name, "GSW.txt") && !ieq(name, "all.txt")) continue;
+        if (!namesTheGame(name, ".txt") && !ieq(name, "all.txt")) continue;
         const fs::path rel = it->path().lexically_relative(r);
         if (std::distance(rel.begin(), rel.end()) < 2) continue;  // a marker in the root itself
         add(r / *rel.begin());
@@ -380,8 +459,9 @@ FolderKind textureFolderKind(const std::string& dir, std::string* packDir) {
         return kind;
     };
     const std::string name = str(p.filename());
-    if (ieq(name, "GSWE64") || ieq(name, "GSW")) return found(p, FolderKind::Pack);
-    if (fs::is_directory(p / "GSWE64", ec)) return found(p / "GSWE64", FolderKind::HoldsPack);
+    if (namesTheGame(name)) return found(p, FolderKind::Pack);
+    for (const ReleaseInfo& rel : kReleases)
+        if (fs::is_directory(p / rel.id, ec)) return found(p / rel.id, FolderKind::HoldsPack);
     if (fs::is_directory(p / "GSW", ec)) return found(p / "GSW", FolderKind::HoldsPack);
     return found(p, FolderKind::Other);
 }
@@ -395,7 +475,10 @@ void setTexturesEnabled(bool on) {
     if (!s_aurora) return;
     showPacks(true);
     if (on) load();
-    else unload();
+    else {
+        unload();
+        gfx::glow::reload();  // (the packs' glow masks go with them)
+    }
 }
 
 // The hotkey (hotkey_toggle_textures, Dolphin's "Toggle Custom Textures"): the packs hidden or
@@ -403,19 +486,19 @@ void setTexturesEnabled(bool on) {
 // floor: the packs' 0 while the button prompts (1000) stay; nothing is unloaded and prefetched
 // textures stay in memory. With custom textures off in the settings it turns them on (loads).
 std::string toggleTexturesShown() {
-    if (!s_aurora) return "TEXTURE PACKS: NOT AVAILABLE";
+    if (!s_aurora) return lang::text("MODS_TEXTURES_NOT_AVAILABLE");
     settings::Settings& s = settings::get();
     if (!s.customTextures) {
         s.customTextures = true;
         settings::save();
         setTexturesEnabled(true);
         logf("mods", "texture packs: turned on by the hotkey");
-        return s_packs.empty() ? "NO TEXTURE PACK FOUND" : "TEXTURE PACKS ON";
+        return lang::text(s_packs.empty() ? "MODS_TEXTURES_NONE_FOUND" : "MODS_TEXTURES_ON");
     }
-    if (s_packs.empty()) return "NO TEXTURE PACK FOUND";
+    if (s_packs.empty()) return lang::text("MODS_TEXTURES_NONE_FOUND");
     showPacks(s_packsHidden);
     logf("mods", "texture packs %s by the hotkey", s_packsHidden ? "hidden" : "shown");
-    return s_packsHidden ? "TEXTURE PACKS OFF" : "TEXTURE PACKS ON";
+    return lang::text(s_packsHidden ? "MODS_TEXTURES_OFF" : "MODS_TEXTURES_ON");
 }
 
 bool texturesHidden() { return s_packsHidden; }

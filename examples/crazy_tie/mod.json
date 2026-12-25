@@ -1,0 +1,13 @@
+{
+  "name": "Crazy TIE",
+  "id": "crazy_tie",
+  "version": "1.0.0",
+  "author": "Your name",
+  "description": "The sample mod: one TIE fighter at twice the speed hunts you in every mission. Shoot it down and another comes.",
+  "dependencies": [],
+  "settings": [
+    { "key": "speed", "label": "TIE speed", "type": "number", "default": 2, "min": 1, "max": 5, "step": 0.5,
+      "help": "How many times faster than a normal TIE fighter it flies (and turns)." },
+    { "key": "respawn_secs", "label": "Seconds before the next one", "type": "number", "default": 3, "min": 0, "max": 30, "step": 1 }
+  ]
+}

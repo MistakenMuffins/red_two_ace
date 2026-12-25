@@ -1,0 +1,54 @@
+diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
+--- a/include/aurora/aurora.h
++++ b/include/aurora/aurora.h
+@@ -156,6 +156,13 @@ typedef struct {
+    * If false, the EFB contents at aurora_end_frame are presented.
+    */
+   bool emulateXfb;
++  /*
++   * patch 0046: scene targets on from the start (only without MSAA, as enabling them later):
++   * the pipeline cache warmup is then queued once, for the layout the game draws with, instead of
++   * for the plain layout and again when the target turns on.
++   */
++  bool startNormalTarget;
++  bool startGlowTarget;
+   int32_t windowPosX;
+   int32_t windowPosY;
+   uint32_t windowWidth;
+diff --git a/lib/gfx/frame.cpp b/lib/gfx/frame.cpp
+--- a/lib/gfx/frame.cpp
++++ b/lib/gfx/frame.cpp
+@@ -296,7 +296,7 @@ RenderTargetLayout scene_render_target_layout() noexcept {
+   if (webgpu::g_graphicsConfig.normalBuffer) {
+     layout.colorAttachments[layout.colorAttachmentCount++] = {
+         .semantic = ColorAttachmentSemantic::Normal,
+-        .format = webgpu::g_normalBuffer.format,
++        .format = webgpu::NormalBufferFormat,  // (patch 0046: known before the texture exists)
+         .width = webgpu::g_normalBuffer.size.width,
+         .height = webgpu::g_normalBuffer.size.height,
+     };
+@@ -304,7 +304,7 @@ RenderTargetLayout scene_render_target_layout() noexcept {
+   if (webgpu::g_graphicsConfig.glowBuffer) {
+     layout.colorAttachments[layout.colorAttachmentCount++] = {
+         .semantic = ColorAttachmentSemantic::Glow,
+-        .format = webgpu::g_glowBuffer.format,
++        .format = webgpu::GlowBufferFormat,
+         .width = webgpu::g_glowBuffer.size.width,
+         .height = webgpu::g_glowBuffer.size.height,
+     };
+diff --git a/lib/webgpu/gpu.cpp b/lib/webgpu/gpu.cpp
+--- a/lib/webgpu/gpu.cpp
++++ b/lib/webgpu/gpu.cpp
+@@ -1059,6 +1059,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+       .msaaSamples = g_config.msaa,
+       .textureAnisotropy = g_config.maxTextureAnisotropy,
+   };
++  // patch 0046: the scene targets asked for at the start (resize_efb creates their textures with
++  // the frame buffer's; the layout needs only their formats)
++  if (g_hasCoreFeatures && g_graphicsConfig.msaaSamples == 1) {
++    g_graphicsConfig.normalBuffer = g_config.startNormalTarget;
++    g_graphicsConfig.glowBuffer = g_config.startGlowTarget;
++  }
+   if (startupSurface && !gfx::present::bind_xfb_surface(std::move(startupSurface), g_config.surface)) {
+     return false;
+   }

@@ -19,11 +19,14 @@
 #include <filesystem>
 #include <thread>
 
+#include "coop.h"
 #include "runtime.h"
 #include "achievements.h"
 #include "mods.h"
 #include "savestate.h"
 #include "settings.h"
+#include "custom_level.h"
+#include "lang.h"
 
 namespace rt::state {
 
@@ -31,9 +34,11 @@ volatile bool g_pending = false;
 
 namespace {
 
-constexpr u32 kVersion = 5;  // 2: the port arena (memory.cpp); 3: RetroAchievements progress;
+constexpr u32 kVersion = 7;  // 2: the port arena (memory.cpp); 3: RetroAchievements progress;
                              // 4: MEM1's heap extension (memory.cpp, hle_game.cpp); 5: the level
-                             // the game loaded (main.cpp discLevel: the log, Discord)
+                             // the game loaded (main.cpp discLevel: the log, Discord); 6: only the
+                             // heap extension's blocks in use (232 MiB extension, memory.cpp); 7: the
+                             // custom level it was made in (Header customLevel)
 struct Header {
     char magic[4];   // "R2ST"
     u32 version;
@@ -42,7 +47,18 @@ struct Header {
     u64 savedTb;     // host time base when saved (timers move by the difference)
     s64 savedUnix;   // wall clock (the menu shows it)
     u64 payloadSize, payloadHash, compressedSize;
+    u64 customLevel;  // the custom level running when it was made (customLevelKey), 0 none
 };
+
+// A custom level's setup lives on the host (custom_level.cpp: its host level emptied, its ground, view distance,
+// placed objects...), outside the state. So a state made in one loads only while that custom level runs, and one
+// made in a game level only while none runs (2026-12-14: a custom level's state loaded during Hoth drew its ground
+// with Hoth's terrain setup and stopped at once, "guest write of unmapped address 90000000" in HeightTerrainSpans).
+u64 customLevelKey() {
+    const std::string id = level::currentId();
+    return id.empty() ? 0 : XXH3_64bits(id.data(), id.size()) | 1;
+}
+u64 s_savedCustom = 0;
 
 Op s_op = Op::None;
 int s_slot = 1;
@@ -89,6 +105,7 @@ void rootSave() {
     w.buf.clear();
     w.buf.reserve(48u << 20);
     s_savedTb = tbNow();
+    s_savedCustom = customLevelKey();
     memSaveState(w);
     threadsSaveState(w);
     cpuSaveState(w);
@@ -138,12 +155,13 @@ void startWrite(int slot) {
     Header h{};
     memcpy(h.magic, "R2ST", 4);
     h.version = kVersion;
-    memcpy(h.game, "GSWE64", 6);
+    memcpy(h.game, regionId(), 6);  // the release (one program holds several)
     h.exeBase = lay.exeBase;
     h.exeHash = lay.exeHash;
     h.guestBase = lay.guestBase;
     h.stacksBase = lay.stacksBase;
     h.savedTb = s_savedTb;
+    h.customLevel = s_savedCustom;
     h.savedUnix = s64(time(nullptr));
     const std::string path = slotPath(slot);
     s_writeThread = std::thread([h, data = std::move(data), path, slot]() mutable {
@@ -176,11 +194,10 @@ void startWrite(int slot) {
 bool readState(int slot) {
     finishWrite();  // (a save to this slot may still be on its way)
     const std::string path = slotPath(slot);
-    char buf[96];
+    const std::string num = std::to_string(slot);
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) {
-        snprintf(buf, sizeof buf, "NO STATE IN SLOT %d", slot);
-        s_error = buf;
+        s_error = lang::text("STATE_NONE_IN_SLOT", {num});
         return false;
     }
     Header h{};
@@ -192,43 +209,40 @@ bool readState(int slot) {
     }
     fclose(f);
     const HostLayout lay = hostLayout();
-    if (!ok || h.version != kVersion || memcmp(h.game, "GSWE64", 6) != 0) {
-        snprintf(buf, sizeof buf, "STATE %d CANNOT BE READ", slot);
-        s_error = buf;
+    if (!ok || h.version != kVersion || memcmp(h.game, regionId(), 6) != 0) {
+        s_error = lang::text("STATE_UNREADABLE", {num});
         return false;
     }
     if (h.exeHash != lay.exeHash) {
-        snprintf(buf, sizeof buf, "STATE %d IS FROM ANOTHER VERSION OF RED TWO", slot);
-        s_error = buf;
+        s_error = lang::text("STATE_OTHER_VERSION", {num});
         return false;
     }
     if (h.exeBase != lay.exeBase) {  // (Android, macOS: the program loads somewhere else every start)
-        snprintf(buf, sizeof buf, "STATE %d IS FROM AN EARLIER SESSION", slot);
-        s_error = buf;
+        s_error = lang::text("STATE_EARLIER_SESSION", {num});
         return false;
     }
     if (h.guestBase != lay.guestBase || h.stacksBase != lay.stacksBase) {
-        snprintf(buf, sizeof buf, "STATE %d NEEDS A RESTART (MEMORY LAYOUT)", slot);
-        s_error = buf;
+        s_error = lang::text("STATE_NEEDS_RESTART", {num});
+        return false;
+    }
+    if (const u64 now = customLevelKey(); h.customLevel != now) {
+        s_error = lang::text(h.customLevel ? "STATE_START_CUSTOM_FIRST" : "STATE_LEAVE_CUSTOM_FIRST", {num});
+        logf("state", "slot %d not loaded: made %s, and %s runs now", slot, h.customLevel ? "in a custom level" : "in a game level",
+             !now ? "a game level" : h.customLevel ? "a different custom level" : "a custom level");
         return false;
     }
     s_loadPayload.resize(size_t(h.payloadSize));
     const size_t n = ZSTD_decompress(s_loadPayload.data(), s_loadPayload.size(), z.data(), z.size());
     if (ZSTD_isError(n) || n != h.payloadSize || XXH3_64bits(s_loadPayload.data(), n) != h.payloadHash) {
         s_loadPayload.clear();
-        snprintf(buf, sizeof buf, "STATE %d IS DAMAGED", slot);
-        s_error = buf;
+        s_error = lang::text("STATE_DAMAGED", {num});
         return false;
     }
     s_loadSavedTb = h.savedTb;
     return true;
 }
 
-void message(const char* fmt, int slot) {
-    char buf[96];
-    snprintf(buf, sizeof buf, fmt, slot);
-    gfx::toast(buf);
-}
+void message(const char* key, int slot) { gfx::toast(lang::text(key, {std::to_string(slot)})); }
 
 }  // namespace
 
@@ -236,7 +250,7 @@ void finishWrites() { finishWrite(); }
 
 std::string slotPath(int slot) {
     char name[32];
-    snprintf(name, sizeof name, "/GSWE64_slot%d.r2s", slot);
+    snprintf(name, sizeof name, "/%s_slot%d.r2s", *regionId() ? regionId() : "GSWE64", slot);
     return stateDir() + name;
 }
 
@@ -244,7 +258,8 @@ std::string slotInfo(int slot) {
     struct Cache {
         std::filesystem::file_time_type mtime{};
         bool exists = false;
-        std::string text;
+        bool old = false;  // made by another version: " (OLD)"
+        std::string text;  // the date
     };
     static Cache cache[kSlots + 1];
     if (slot < 1 || slot > kSlots) return {};
@@ -253,9 +268,11 @@ std::string slotInfo(int slot) {
     const bool exists = std::filesystem::exists(path, ec);
     const auto mtime = exists ? std::filesystem::last_write_time(path, ec) : std::filesystem::file_time_type{};
     Cache& c = cache[slot];
-    if (c.exists == exists && c.mtime == mtime && (!exists || !c.text.empty())) return c.text;
+    const auto shown = [&c]() { return c.old ? lang::text("STATE_SLOT_OLD", {c.text}) : c.text; };
+    if (c.exists == exists && c.mtime == mtime && (!exists || !c.text.empty())) return shown();
     c.exists = exists;
     c.mtime = mtime;
+    c.old = false;
     c.text.clear();
     if (!exists) return {};
     if (FILE* f = fopen(path.c_str(), "rb")) {
@@ -272,15 +289,19 @@ std::string slotInfo(int slot) {
             strftime(buf, sizeof buf, "%m-%d %H:%M", &lt);
             c.text = buf;
             const HostLayout lay = hostLayout();
-            if (h.version != kVersion || h.exeHash != lay.exeHash) c.text += " (OLD)";
+            c.old = h.version != kVersion || h.exeHash != lay.exeHash;
         }
         fclose(f);
     }
-    return c.text;
+    return shown();
 }
 
 void request(Op op, int slot) {
     if (slot < 1 || slot > kSlots) return;
+    if (coop::session()) {  // (the partner's game would not go back with this one)
+        gfx::toast("NO SAVE STATES IN CO-OP");
+        return;
+    }
     s_op = op;
     s_slot = slot;
     g_pending = true;
@@ -297,7 +318,7 @@ void service(Ctx&) {
     s_done = Done::None;
     if (op == Op::Save) {
         if (cinematicSkip()) {
-            gfx::toast("NO SAVE STATE WHILE SKIPPING");
+            gfx::toast(lang::text("STATE_NONE_WHILE_SKIPPING"));
             return;
         }
         finishWrite();
@@ -317,7 +338,7 @@ void service(Ctx&) {
     if (s_done == Done::Saved) {
         startWrite(s_doneSlot);
         logf("state", "slot %d saved", s_doneSlot);
-        message("STATE %d SAVED", s_doneSlot);
+        message("STATE_SAVED", s_doneSlot);
     } else if (s_done == Done::Loaded) {
         s_loadPayload.clear();
         s_loadPayload.shrink_to_fit();
@@ -327,7 +348,7 @@ void service(Ctx&) {
         ra::afterLoad();
         g_irqPending = 1;
         logf("state", "slot %d loaded", s_doneSlot);
-        message("STATE %d LOADED", s_doneSlot);
+        message("STATE_LOADED", s_doneSlot);
     }
     s_done = Done::None;
 }

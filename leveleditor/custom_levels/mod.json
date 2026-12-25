@@ -1,0 +1,7 @@
+{
+  "name": "Custom Levels",
+  "id": "custom_levels",
+  "version": "0.1.0",
+  "description": "CUSTOM LEVELS on the main menu lists the level packs in every installed mod (levels\\<name>\\level.json) and starts the one you pick. Ships the Blank Test Level: the empty l13 stage, your craft and start point from level.json, the sky swappable (sky.set).",
+  "dependencies": []
+}

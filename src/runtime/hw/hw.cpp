@@ -19,6 +19,8 @@
 #include "../mods.h"
 #include "../achievements.h"
 #include "../runtime.h"
+#include "../pacing.h"
+#include "../save_sync.h"
 #include "../settings.h"
 #include "gx_fifo.h"
 #include "musyx_dsp.h"
@@ -195,16 +197,10 @@ void onVi() {
     ra::frame();         // RetroAchievements: server replies, then this frame's checks (Dolphin: once per field too)
     viFrameHook();
     // The timer fires a little late every time (and the guest may be busy for a moment): counting
-    // the next period from the actual retrace ran 60 fps at ~59 and 144 at ~139. Schedule early by
-    // the average lateness instead, at most 1/8 of a period: retraces keep (nearly) their spacing.
-    // (Keeping a strict grid fired them back to back after a late one, which the game's frame
-    // pacing never sees on hardware: it hung switching screens.)
-    // Only timer jitter counts: a stall (the guest busy, a late safepoint) is not repeated.
-    static double lateEma = 0.0;
-    const u64 late = due && now > due ? now - due : 0;
-    if (late < kViPeriod / 4) lateEma = lateEma * 0.9 + double(late) * 0.1;
-    const u64 early = std::min(u64(lateEma), kViPeriod / 8);
-    s_viDueTb = s_viFrameStartTb + kViPeriod - early;
+    // the next period from the actual retrace ran 60 fps at ~59 and 144 at ~139. pacing.cpp keeps the
+    // exact rate, without retraces back to back after a late one (the game's frame pacing never sees
+    // those on hardware: it hung switching screens).
+    s_viDueTb = pacing::nextRetrace(s_viFrameStartTb, s_viHz);
     schedule(EV_VI, s_viDueTb);
 }
 
@@ -231,6 +227,10 @@ void viNoteFb(u32 hiOff) {
         s_viTop[1] = s_viTop[0];
         s_viTop[0] = addr;
     }
+    // The newer SDK of every disc but the USA one puts the top field on the frame buffer's
+    // second line (TFBL = frame + one line) and the bottom field on its first (BFBL = frame); the
+    // USA disc's has them the other way round. BFBL comes second: a frame starts at the lower one.
+    if (hiOff == 0x24 && addr < s_viTop[0] && s_viTop[0] - addr <= 0x1000) s_viTop[0] = addr;
     if (std::find(s_viFbs.begin(), s_viFbs.end(), addr) != s_viFbs.end()) return;
     if (s_viFbs.size() >= 32) s_viFbs.erase(s_viFbs.begin());
     s_viFbs.push_back(addr);
@@ -452,6 +452,9 @@ void siTransfer() {
         si[0x20 + i] = (u32(resp[i * 4]) << 24) | (u32(resp[i * 4 + 1]) << 16) | (u32(resp[i * 4 + 2]) << 8) | resp[i * 4 + 3];
     si[SICOMCSR] &= ~1u;
     si[SICOMCSR] |= 0x80000000u;  // TCINT
+    // COMERR is this transfer's: the newer SDK (European / Japanese discs) reads a COMERR left over
+    // from probing an empty port as a collision on port 1 and never enabled its controller
+    si[SICOMCSR] &= ~0x20000000u;
     if (!ok) {
         si[SICOMCSR] |= 0x20000000u;           // COMERR
         si[SISR] |= 0x08u << (8 * (3 - ch));   // NOREP
@@ -531,7 +534,12 @@ void sramInit() {
     sramSetFlashId(0, zero);
     sramSetFlashId(1, zero);
     s_sram[0x13] = 0x2C;  // flags: stereo
-    s_sram[0x12] = 0;     // English
+    s_sram[0x12] = 0;     // English (the game does not ask: its text is a constant per disc, hle_TextLoad)
+    // The PAL discs: EuRGB60 on (ntd bit 6), as a PAL console set to 60 Hz. Their boot screen
+    // then offers 50 / 60 Hz (0x7FC03DE8: OSGetEuRgb60Mode, or B held at power-on), which
+    // hle_GameFrameDelta answers Yes at once; without it, they run the PAL 50 Hz picture (a
+    // 498-line frame buffer) the port is not made for.
+    if (regionPal()) s_sram[0x11] |= 0x40;
     u16 sum = 0, inv = 0;
     for (int i = 0; i < 4; i++) {
         const u16 w = u16(s_sram[0x0C + 2 * i] << 8 | s_sram[0x0D + 2 * i]);
@@ -596,9 +604,12 @@ void cardMarkDirty(MemCard& m, u32 lo, u32 hi) {
 void cardFlush(MemCard& m) {
     if (m.dirtyLo >= m.dirtyHi || m.path.empty() || m.detached) return;
     if (!m.file) m.file = fopen(m.path.c_str(), "r+b");
-    if (m.file && fseek(m.file, long(m.dirtyLo), SEEK_SET) == 0 &&
-        fwrite(m.data.data() + m.dirtyLo, 1, m.dirtyHi - m.dirtyLo, m.file) == m.dirtyHi - m.dirtyLo &&
-        fflush(m.file) == 0) {
+    savesync::cardWriteBegin();  // (the save sync reads the file only between writes)
+    const bool written = m.file && fseek(m.file, long(m.dirtyLo), SEEK_SET) == 0 &&
+                         fwrite(m.data.data() + m.dirtyLo, 1, m.dirtyHi - m.dirtyLo, m.file) == m.dirtyHi - m.dirtyLo &&
+                         fflush(m.file) == 0;
+    savesync::cardWriteEnd();
+    if (written) {
         m.dirtyLo = ~0u;
         m.dirtyHi = 0;
     } else {
@@ -667,23 +678,28 @@ void cardInit(int slot, const std::string& path) {
 }  // namespace (reopened below)
 
 // --- card images for the save importer (runtime.h) ----------------------------------------
+// One card per release of the game (<game ID>_A.raw: GSWE64_A.raw for the USA disc, GSWP64_A.raw
+// for the European one, ...): each release saves under its own game code.
 std::string cardImagePath(int slot) {
     if (slot != 0) return {};
     const char* env = getenv("R2_CARD_A");
     if (env && *env) return env;
+    const std::string name = currentGameId() + "_A.raw";
+    // a data folder given (RecompLauncher's): the card lives there on every platform
+    if (mods::dataDirGiven()) return mods::userDir() + "saves/" + name;
 #ifndef _WIN32
     // Linux (an AppImage starts in any folder): saves/ of the working folder if it has the card,
     // else the user data folder's (~/.local/share/Red Two/saves/)
-    if (FILE* f = fopen("saves/GSWE64_A.raw", "rb")) {
+    if (FILE* f = fopen(("saves/" + name).c_str(), "rb")) {
         fclose(f);
-        return "saves/GSWE64_A.raw";
+        return "saves/" + name;
     }
-    if (const std::string u = mods::userDir(); !u.empty()) return u + "saves/GSWE64_A.raw";
+    if (const std::string u = mods::userDir(); !u.empty()) return u + "saves/" + name;
 #else
     // Windows: the portable user folder's (else saves\ of the working folder, as before)
-    if (mods::portable()) return mods::userDir() + "saves\\GSWE64_A.raw";
+    if (mods::portable()) return mods::userDir() + "saves\\" + name;
 #endif
-    return "saves/GSWE64_A.raw";
+    return "saves/" + name;
 }
 
 bool cardCurrentImage(int slot, std::vector<u8>& out) {
@@ -935,7 +951,17 @@ void exiWrite(u32 off, u32 v) {
 // =======================================================================================
 u32 ai[4] = {};
 u16 dsp[0x20] = {};  // 16-bit registers 0x00..0x3E
-std::vector<u8> s_aram(16 * 1024 * 1024);
+// The GameCube's 16 MiB of ARAM, then the sample memory (sound_memory.cpp, 2026-12-02): every sound
+// sample the game loads, above the 16 MiB the game's own DMA reaches (it stops there, so the SDK's size
+// check is unchanged), which the DSP plays from. One address range is reserved up front and committed
+// as samples arrive (aramCommit), so it never moves and has no fixed size; the DSP reads past what is
+// committed as zeros (musyx_dsp.cpp).
+constexpr u32 kAramGame = 16 * 1024 * 1024;
+constexpr u64 kAramReserve = 1ull << 30;           // address space for the game's ARAM + samples
+constexpr u32 kAramStep = 16 * 1024 * 1024;        // committed in steps of this
+constexpr u32 kAramSlack = 64;                     // past the end: a PCM16 fetch at the last sample
+u8* s_aram = nullptr;
+u32 s_aramCommitted = 0;
 u32 s_mailToDsp = 0;
 bool s_mailToDspFull = false;
 std::vector<u32> s_mailsFromDsp;  // queued DSP->CPU mails
@@ -1052,12 +1078,12 @@ void aramDma() {
             if (toMram) m[i] = 0;
             continue;
         }
-        u8& a = s_aram[x];
+        u8& a = aramBase()[x];
         if (toMram) {
             m[i] = a;
         } else {
             a = m[i];
-            if (map4 && x < 0x400000) s_aram[x + 0x400000] = m[i];
+            if (map4 && x < 0x400000) aramBase()[x + 0x400000] = m[i];
         }
     }
     if (toMram) watchHost(mm, cnt, "ARAM DMA");
@@ -1079,7 +1105,7 @@ u64 s_aiDue = 0;           // when the AI DMA block playing now ends
 // and running the synth for the next frame, interrupts enabled). An AI interrupt taken while
 // either is set loses that frame's mix.
 // salAIBufferBase r13-18380 (four 0x280-byte blocks) precedes them.
-constexpr u32 kSalAIBufferBase = 0x000965D4;  // salLogicIsWaiting +8, salLogicActive +12
+#define kSalAIBufferBase (GA(0x800965D4u) & 0x01FFFFFFu)  // physical; salLogicIsWaiting +8, salLogicActive +12
 u32 rdPhys32(const u8* p) { return (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | p[3]; }
 // the DMA plays MusyX's buffers (else nothing waits: boot, other AI users)
 bool musyxPlaying() {
@@ -1346,7 +1372,26 @@ bool aiCatchUpStep() {
 
 bool viIsFramebuffer(u32 addr) { return std::find(s_viFbs.begin(), s_viFbs.end(), addr) != s_viFbs.end(); }
 
-u8* aramBase() { return s_aram.data(); }
+u8* aramBase() {
+    if (!s_aram) {
+        s_aram = hostReserve(kAramReserve);
+        if (!s_aram) fatal("could not reserve %llu MiB of address space for ARAM", (unsigned long long)(kAramReserve >> 20));
+        if (!aramCommit(kAramGame)) fatal("could not commit the 16 MiB of ARAM");
+    }
+    return s_aram;
+}
+u32 aramGameSize() { return kAramGame; }
+u32 aramSize() { return s_aramCommitted; }
+// fresh pages read as zeros (the OS gives zeroed memory)
+bool aramCommit(u32 end) {
+    u8* base = aramBase();
+    if (u64(end) + kAramSlack <= s_aramCommitted) return true;
+    const u64 want = (u64(end) + kAramSlack + kAramStep - 1) / kAramStep * kAramStep;
+    if (want > kAramReserve) return false;
+    if (!hostCommit(base + s_aramCommitted, want - s_aramCommitted)) return false;
+    s_aramCommitted = u32(want);
+    return true;
+}
 
 // Lines in the frame buffer the VI scans out: active lines per field (VTR ACV), times two
 // when interlaced (DCR NIN clear).
@@ -1388,7 +1433,7 @@ void peFinish() {
 std::string gpuStateText() {
     char b[160];
     snprintf(b, sizeof b, "; PE_CTRL %04X, PI cause %05X mask %05X, frames in flight %u", pe[0x0A / 2], pi_intsr, pi_intmr,
-             peekGuest32(0x7FE0C670));
+             *regionId() ? peekGuest32(GA(0x7FE0C670u)) : 0u);
     return gxFifoText() + b;
 }
 
@@ -1470,6 +1515,7 @@ static u16 miRead(u32 off) { return mi[(off & 0xFF) / 2]; }
 static void miWrite(u32 off, u16 v) { mi[(off & 0xFF) / 2] = v; }
 
 u32 ioRead(u32 a, int size) {
+    if (g_pipe - g_pipeBuf >= 32) pipeSync();
     if (a < 0xCC000000u) {
         noteAccess("EFB", a, false, 0);
         return 0;
@@ -1501,6 +1547,7 @@ void ioWrite(u32 a, u32 v, int size) {
         gxFifoWrite(v, size);
         return;
     }
+    if (g_pipe - g_pipeBuf >= 32) pipeSync();
     if (a < 0xCC000000u) {
         noteAccess("EFB", a, true, v);
         return;
@@ -1576,7 +1623,9 @@ void hwSaveState(state::Writer& w) {
     w.pod(s_aiDue);
     w.pod(pe);
     w.pod(mi);
-    w.vec(s_aram);
+    // the game's ARAM and the sample memory as far as committed
+    w.pod(u64(aramSize()));
+    w.bytes(aramBase(), aramSize());
 }
 
 void hwLoadState(state::Reader& r) {
@@ -1621,8 +1670,12 @@ void hwLoadState(state::Reader& r) {
     r.pod(s_aiDue);
     r.pod(pe);
     r.pod(mi);
-    if (r.get<u64>() == s_aram.size()) r.bytes(s_aram.data(), s_aram.size());  // (aramBase() stays put)
-    else r.ok = false;
+    // (older states: 16 MiB, or 32 MiB + 64 with the craft sound bank; their samples sit where the
+    // game put them then, so sounds may be wrong until the game is restarted)
+    if (const u64 n = r.get<u64>(); n >= kAramGame && n <= kAramReserve && aramCommit(u32(n - kAramSlack))) {
+        r.bytes(aramBase(), size_t(n));
+        std::memset(aramBase() + n, 0, size_t(aramSize() - n));
+    } else r.ok = false;
     s_viFrameStartTb = r.time(s_viFrameStartTb);
     s_viDueTb = r.time(s_viDueTb);
     s_aramDoneTb = r.time(s_aramDoneTb);

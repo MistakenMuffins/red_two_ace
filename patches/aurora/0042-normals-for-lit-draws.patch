@@ -1,0 +1,15 @@
+diff --git a/lib/gx/shader.cpp b/lib/gx/shader.cpp
+index 49ac7c5..a63ad94 100644
+--- a/lib/gx/shader.cpp
++++ b/lib/gx/shader.cpp
+@@ -1061,7 +1061,9 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+       "\n    let mv_nrm = select(nrm_tmp, normalize(nrm_tmp), dot(nrm_tmp, nrm_tmp) > 1e-10);",
+       vtx_attr(config, GX_VA_NRM));
+   const bool useNormalTarget = normalAttachment != UINT32_MAX && config.attrs[GX_VA_NRM].attrType != GX_NONE;
+-  if ((useNormalTarget && !info.lightingEnabled) || EnableNormalVisualization) {
++  // patch 0042: lit draws write their normal too (it was left out for them, so a lit shader read in.mv_nrm without
++  // the vertex output and failed to build once the normal target was on)
++  if (useNormalTarget || EnableNormalVisualization) {
+     vtxOutAttrs += fmt::format("\n    @location({}) mv_nrm: vec3f,", vtxOutIdx++);
+     vtxXfrAttrsPre += "\n    out.mv_nrm = mv_nrm;";
+   }

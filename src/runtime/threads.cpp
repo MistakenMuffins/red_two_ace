@@ -114,9 +114,9 @@ int s_nextId = 0;
 u32 s_addrInitContextOrig = 0, s_addrSaveContext = 0;
 
 u32 symAddr(const char* name) {
-    for (const SymName* s = g_symNames; s->name; s++)
+    for (const SymName* s = g_region->names; s->name; s++)
         if (!strcmp(s->name, name)) return s->addr;
-    fatal("symbol %s missing from config/GSWE64/symbols.txt", name);
+    fatal("symbol %s missing from config/GSWE64/symbols.txt (or no %s address for it)", name, g_region->id);
 }
 
 IrqFrame* frameAlloc() {
@@ -420,9 +420,11 @@ u64 g_safepoints = 0, g_exceptions = 0;  // R2_GX_LOG statistics
 
 void safepoint(Ctx& c, u32 pc) {
     g_safepoints++;
+    pipeSync();
     // a save state request: the snapshot is taken here, with only recompiled frames (and the
     // runtime's own exception / page fault frames) below
-    if (state::g_pending) [[unlikely]] state::service(c);
+    // (not while a page fault is being handled: on Linux that runs inside a signal handler)
+    if (state::g_pending && !g_vmFaults) [[unlikely]] state::service(c);
     g_irqPending = 0;
     runDueEvents();
     if (!(c.msr & kMsrEE)) return;

@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <mutex>
 #include <string>
 
 #include "mods.h"
@@ -17,7 +19,9 @@ namespace {
 
 Settings s_settings;
 std::string s_path;  // empty: do not persist (automated runs)
-const char* const kHotkeyNames[HkCount] = {"save_state", "load_state", "next_slot", "previous_slot", "toggle_textures", "commentary"};
+const char* const kHotkeyNames[HkCount] = {"save_state", "load_state", "next_slot", "previous_slot", "toggle_textures", "commentary",
+                                           "screenshot"};
+std::mutex s_extraMu;  // Settings::extra (read by tools on other threads)
 
 bool parseBool(const std::string& v) { return v == "1" || v == "true" || v == "on" || v == "yes"; }
 
@@ -54,36 +58,69 @@ void set(const std::string& key, const std::string& value) {
     const int n = atoi(value.c_str());
     if (key == "launcher") s.launcher = parseBool(value);
     else if (key == "disc_path") s.discPath = value;
+    else if (key == "rs_disc_path") s.rsDiscPath = value;
+    else if (key == "rs1_folder") s.rs1Folder = value;
     else if (key == "fullscreen") s.fullscreen = parseBool(value);
+    else if (key == "window_size") { if (n >= 0 && n < int(WindowSize::Count)) s.windowSize = WindowSize(n); }
     else if (key == "resolution") { if (n >= 0 && n < int(Resolution::Count)) s.resolution = Resolution(n); }
     else if (key == "msaa") s.msaa = n >= 4 ? 4 : 1;
     else if (key == "anisotropy") s.anisotropy = n >= 16 ? 16 : n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
     else if (key == "aspect") {
-        if (n >= 0 && n <= 3) s.aspect = Aspect(n);
-        else if (n == 4) s.aspect = Aspect::R21_9;  // 32:9 (retired: kMaxAspect)
+        if (n >= 0 && n <= 4) s.aspect = Aspect(n);
         else if (n == 5) s.aspect = Aspect::Window;
+        else if (n == 6) s.aspect = Aspect::R48_9;
     }
     else if (key == "fps") { for (int f : kFpsChoices) if (f == n) s.fps = n; }
     else if (key == "show_fps") s.showFps = parseBool(value);
+    else if (key == "friendly_fire") s.friendlyFire = parseBool(value);
+    else if (key == "auto_aim") s.autoAim = parseBool(value);
+    else if (key == "fix_missile_targets") s.fixMissileTargets = parseBool(value);
+    else if (key == "fix_lava_splashes") s.fixLavaSplashes = parseBool(value);
+    else if (key == "fix_shadow_stripes") s.fixShadowStripes = parseBool(value);
+    else if (key == "fix_bolt_cutoff") s.fixBoltCutoff = parseBool(value);
+    else if (key == "fix_capital_aim") s.fixCapitalAim = parseBool(value);
+    else if (key == "fix_sound_menu") s.fixSoundMenu = parseBool(value);
     else if (key == "ubershaders") s.ubershaders = parseBool(value);
     else if (key == "precompile_shaders") s.precompileShaders = parseBool(value);
     else if (key == "full_cpu_speed") s.fullCpuSpeed = parseBool(value);
     else if (key == "hud_edges") s.hudEdges = parseBool(value);
     else if (key == "tile_menus") s.tileMenus = parseBool(value);
     else if (key == "cinematic_bars") s.cinemaBars = parseBool(value);
+    else if (key == "cinematic_bars_wide") s.cinemaBarsWide = parseBool(value);
     else if (key == "game_dither") s.gameDither = parseBool(value);
+    else if (key == "split_screen") s.splitScreen = n == 1 ? 1 : 0;
     else if (key == "vsync") s.vsync = parseBool(value);
     else if (key == "volume") s.volume = n < 0 ? 0 : n > 100 ? 100 : n;
     else if (key == "background_audio") s.backgroundAudio = parseBool(value);
-    else if (key == "check_updates") s.checkUpdates = parseBool(value);
     else if (key == "discord_presence") s.discordPresence = parseBool(value);
+    else if (key == "pilot_name") s.coopName = cleanPilotName(value);
+    else if (key == "coop_name") {  // (before 2026-12-22, when the name nobody had chosen was "Pilot")
+        if (value != "Pilot") s.coopName = cleanPilotName(value);
+    }
+    else if (key == "coop_listed") s.coopListed = parseBool(value);
+    else if (key == "coop_direct") s.coopDirect = parseBool(value);
+    else if (key == "coop_spectators") s.coopSpectators = parseBool(value);
+    else if (key == "coop_show_position") s.coopShowPosition = parseBool(value);
     else if (key == "speakers") {
         for (int i = 0; i < int(Speakers::Count); i++)
             if (value == speakersName(Speakers(i))) s.speakers = Speakers(i);
     }
+    else if (key == "game_language") {}  // (gone: language also picks the disc's own text, lang.h)
     else if (key == "skip_logos") s.skipLogos = parseBool(value);
     else if (key == "fast_disc") s.fastDisc = parseBool(value);
     else if (key == "skip_cutscenes") s.skipCutscenes = parseBool(value);
+    else if (key == "complete_skip") s.completeSkip = parseBool(value);
+    else if (key == "mission_time_no_cutscenes") s.missionTimeNoCutscenes = parseBool(value);
+    else if (key == "finish_voices") s.finishVoices = parseBool(value);
+    else if (key == "objective_pull") s.objectivePull = parseBool(value);
+    else if (key == "medal_progress") {
+        for (int i = 0; i < int(MedalProgress::Count); i++)
+            if (value == medalProgressName(MedalProgress(i))) s.medalProgress = MedalProgress(i);
+    }
+    else if (key == "cutscene_voice_hold") s.cutsceneVoiceHold = parseBool(value);
+    else if (key == "gui_drag") s.guiDrag = parseBool(value);
+    else if (key == "editor_ui") { if (n >= 50 && n <= 200) s.editorUiPct = n; }
+    else if (key == "language") s.language = value;
     else if (key == "invincible") s.invincible = parseBool(value);
     else if (key == "infinite_lives") s.infiniteLives = parseBool(value);
     else if (key == "infinite_ammo") s.infiniteAmmo = parseBool(value);
@@ -113,10 +150,24 @@ void set(const std::string& key, const std::string& value) {
     else if (key == "gyro") { if (n >= 0 && n < int(GyroMode::Count)) s.gyroMode = GyroMode(n); }
     else if (key == "gyro_button") s.gyroButton = value;
     else if (key == "bumper_clicks") s.bumperClicks = parseBool(value);
+    else if (key == "trigger_half") s.triggerHalf = std::clamp(n, kTriggerHalfMin, kTriggerHalfMax);
+    else if (key == "half_double_tap") s.halfDoubleTap = parseBool(value);
     else if (key == "invert_y") s.invertY = parseBool(value);
+    else if (key == "gc_menu_b_back") s.gcMenuBBack = parseBool(value);
+    else if (key == "menu_buttons") s.menuButtons = parseBool(value);
     else if (key == "gyro_speed_x") s.gyroSpeedX = std::clamp(n, kGyroSpeedMin, kGyroSpeedMax);
     else if (key == "gyro_speed_y") s.gyroSpeedY = std::clamp(n, kGyroSpeedMin, kGyroSpeedMax);
     else if (key == "gyro_invert_y") s.gyroInvertY = parseBool(value);
+    else if (key == "mouse_aim") { if (n >= 0 && n < int(MouseAim::Count)) s.mouseAim = MouseAim(n); }
+    else if (key == "mouse_speed") s.mouseSpeed = std::clamp(n, kGyroSpeedMin, kGyroSpeedMax);
+    else if (key == "mouse_invert_y") s.mouseInvertY = parseBool(value);
+    else if (key == "mouse_mode") {
+        for (int i = 0; i < int(MouseMode::Count); i++)
+            if (value == mouseModeName(MouseMode(i))) s.mouseMode = MouseMode(i);
+    }
+    else if (key == "mouse_sensitivity") s.mouseSensitivity = std::clamp(n, kMouseSensitivityMin, kMouseSensitivityMax);
+    else if (key == "mouse_follow") s.mouseFollow = std::clamp(n, kMouseFollowMin, kMouseFollowMax);
+    else if (key == "mouse_buttons") {}  // (gone: the mouse buttons are pad bindings now)
     else if (key == "state_slot") s.stateSlot = n < 1 ? 1 : n > 8 ? 8 : n;
     else {
         for (int a = 0; a < HkCount; a++) {
@@ -124,7 +175,14 @@ void set(const std::string& key, const std::string& value) {
             if (key == base + "_pad") return void(s.hotkeyPad[a] = value);
             if (key == base + "_keys") return void(s.hotkeyKeys[a] = value);
         }
-        logf("config", "unknown setting '%s'", key.c_str());
+        for (int b = 0; b < int(std::size(kMouseButtonNames)); b++)
+            if (key == std::string("mouse_") + kMouseButtonNames[b]) {
+                for (const auto& t : kMouseTargets)
+                    if (value == t.name) return void(s.mouseButtons[b] = value);
+                return void(logf("config", "mouse_%s: unknown target '%s'", kMouseButtonNames[b], value.c_str()));
+            }
+        std::lock_guard lk(s_extraMu);  // (a tool's setting, or one of a newer or older version: kept as it is)
+        s.extra[key] = value;
     }
 }
 
@@ -146,6 +204,25 @@ void parseLine(const std::string& line) {
 }  // namespace
 
 Settings& get() { return s_settings; }
+
+std::string cleanPilotName(const std::string& name) {
+    std::string plain;
+    for (const char ch : name)
+        if (ch >= ' ' && ch < 0x7F) plain += ch;
+    plain = trim(trim(plain).substr(0, 16));
+    return plain.empty() ? "Wingman" : plain;
+}
+
+std::string extraValue(const std::string& key, const std::string& def) {
+    std::lock_guard lk(s_extraMu);
+    const auto it = s_settings.extra.find(key);
+    return it != s_settings.extra.end() ? it->second : def;
+}
+
+void setExtra(const std::string& key, const std::string& value) {
+    std::lock_guard lk(s_extraMu);
+    s_settings.extra[key] = value;
+}
 
 void load() {
     const bool automated = envFlag("R2_BACKGROUND") || envFlag("R2_HEADLESS") || getenv("R2_INPUT");
@@ -177,8 +254,8 @@ void load() {
             logf("config", "first start on a Steam Deck: fullscreen, aspect of the screen, no texture prefetch, no ubershaders");
         } else {
 #ifdef __ANDROID__
-            // the first start on Android: the picture as wide as the screen (wider phones get
-            // 21:9 and bars), rendered at 960 lines rather than the screen's own (a phone's GPU)
+            // the first start on Android: the picture as wide as the screen, rendered at 960
+            // lines rather than the screen's own (a phone's GPU)
             s_settings.fullscreen = true;
             s_settings.aspect = Aspect::Window;
             s_settings.resolution = Resolution::X2;
@@ -186,6 +263,12 @@ void load() {
             logf("config", "first start on Android: aspect of the screen, 960p");
 #endif
         }
+    }
+    // RecompLauncher's Big Picture mode (a TV, a controller): fullscreen for this session, the
+    // player's own window setting kept
+    if (const char* mode = getenv("RECOMPLAUNCHER_MODE"); mode && !strcmp(mode, "bigpicture") && !s_settings.fullscreen) {
+        s_settings.fullscreenSession = true;
+        logf("config", "started from RecompLauncher's Big Picture mode: fullscreen for this session (the setting stays windowed)");
     }
     // R2_SET="fps=120;aspect=1": overrides, e.g. for test runs
     if (const char* o = getenv("R2_SET")) {
@@ -206,46 +289,62 @@ std::string summary() {
     const Settings& s = s_settings;
     char b[4096];
     snprintf(b, sizeof b,
-             "disc_path=%s launcher=%d check_updates=%d discord_presence=%d fullscreen=%d resolution=%s msaa=%d anisotropy=%d aspect=%s fps=%d vsync=%d ubershaders=%d precompile_shaders=%d full_cpu_speed=%d hud_edges=%d tile_menus=%d cinematic_bars=%d game_dither=%d "
-             "show_fps=%d volume=%d background_audio=%d speakers=%s skip_logos=%d skip_cutscenes=%d fast_disc=%d invincible=%d "
+             "disc_path=%s launcher=%d discord_presence=%d fullscreen=%d window_size=%s resolution=%s msaa=%d anisotropy=%d aspect=%s fps=%d vsync=%d ubershaders=%d precompile_shaders=%d full_cpu_speed=%d hud_edges=%d tile_menus=%d cinematic_bars=%d cinematic_bars_wide=%d game_dither=%d "
+             "show_fps=%d volume=%d background_audio=%d speakers=%s skip_logos=%d skip_cutscenes=%d complete_skip=%d mission_time_no_cutscenes=%d medal_progress=%s finish_voices=%d objective_pull=%d fast_disc=%d invincible=%d "
              "infinite_lives=%d infinite_ammo=%d perfect_stats=%d all_craft=%d custom_textures=%d prefetch_textures=%d "
-             "textures_folder=%s button_prompts=%s stick_deadzone=%d stick_sensitivity=%d stick_curve=%s cstick_deadzone=%d cstick_sensitivity=%d bumper_clicks=%d invert_y=%d gyro=%s gyro_button=%s gyro_speed=%d/%d gyro_invert_y=%d state_slot=%d achievements=%d ra_user=%s ra_notifications=%d ra_encore=%d",
-             s.discPath.empty() ? "-" : s.discPath.c_str(), s.launcher, s.checkUpdates, s.discordPresence, s.fullscreen, resolutionName(s.resolution), s.msaa, s.anisotropy, aspectName(s.aspect), s.fps, s.vsync, s.ubershaders, s.precompileShaders, s.fullCpuSpeed, s.hudEdges,
-             s.tileMenus, s.cinemaBars, s.gameDither, s.showFps, s.volume, s.backgroundAudio, speakersName(s.speakers), s.skipLogos, s.skipCutscenes,
+             "textures_folder=%s button_prompts=%s stick_deadzone=%d stick_sensitivity=%d stick_curve=%s cstick_deadzone=%d cstick_sensitivity=%d bumper_clicks=%d trigger_half=%d half_double_tap=%d invert_y=%d gc_menu_b_back=%d menu_buttons=%d gyro=%s gyro_button=%s gyro_speed=%d/%d gyro_invert_y=%d mouse_aim=%d mouse_speed=%d mouse_invert_y=%d mouse_buttons=%s/%s/%s/%s/%s mouse_mode=%s mouse_sensitivity=%d mouse_follow=%d state_slot=%d achievements=%d ra_account=%s ra_notifications=%d ra_encore=%d",
+             s.discPath.empty() ? "-" : s.discPath.c_str(), s.launcher, s.discordPresence, s.fullscreen, windowSizeName(s.windowSize), resolutionName(s.resolution), s.msaa, s.anisotropy, aspectName(s.aspect), s.fps, s.vsync, s.ubershaders, s.precompileShaders, s.fullCpuSpeed, s.hudEdges,
+             s.tileMenus, s.cinemaBars, s.cinemaBarsWide, s.gameDither, s.showFps, s.volume, s.backgroundAudio, speakersName(s.speakers), s.skipLogos, s.skipCutscenes, s.completeSkip, s.missionTimeNoCutscenes, medalProgressName(s.medalProgress), s.finishVoices, s.objectivePull,
              s.fastDisc, s.invincible, s.infiniteLives, s.infiniteAmmo, s.perfectStats, s.allCraft, s.customTextures,
-             s.prefetchTextures, s.texturesFolder.empty() ? "-" : s.texturesFolder.c_str(), buttonPromptsName(s.buttonPrompts), s.stickDeadzone, s.stickSensitivity, stickCurveName(s.stickCurve), s.cStickDeadzone, s.cStickSensitivity, s.bumperClicks, s.invertY, gyroModeName(s.gyroMode),
-             s.gyroButton.c_str(), s.gyroSpeedX, s.gyroSpeedY, s.gyroInvertY, s.stateSlot, s.achievements, s.raUser.empty() ? "-" : s.raUser.c_str(),
+             s.prefetchTextures, s.texturesFolder.empty() ? "-" : s.texturesFolder.c_str(), buttonPromptsName(s.buttonPrompts), s.stickDeadzone, s.stickSensitivity, stickCurveName(s.stickCurve), s.cStickDeadzone, s.cStickSensitivity, s.bumperClicks, s.triggerHalf, s.halfDoubleTap, s.invertY, s.gcMenuBBack, s.menuButtons, gyroModeName(s.gyroMode),
+             s.gyroButton.c_str(), s.gyroSpeedX, s.gyroSpeedY, s.gyroInvertY, int(s.mouseAim), s.mouseSpeed, s.mouseInvertY,
+             s.mouseButtons[0].empty() ? "-" : s.mouseButtons[0].c_str(), s.mouseButtons[1].empty() ? "-" : s.mouseButtons[1].c_str(),
+             s.mouseButtons[2].empty() ? "-" : s.mouseButtons[2].c_str(), s.mouseButtons[3].empty() ? "-" : s.mouseButtons[3].c_str(),
+             s.mouseButtons[4].empty() ? "-" : s.mouseButtons[4].c_str(), mouseModeName(s.mouseMode), s.mouseSensitivity, s.mouseFollow, s.stateSlot, s.achievements, s.raUser.empty() ? "-" : "set"  /* (no account name: players attach the log) */,
              s.raNotifications, s.raEncore);
     return b;
 }
 
-void save() {
+bool save() {
     logf("config", "settings changed: %s", summary().c_str());
-    if (s_path.empty()) return;
+    if (s_path.empty()) return false;
     const Settings& s = s_settings;
     FILE* f = fopen(s_path.c_str(), "w");
     if (!f) {
         logf("config", "cannot write %s", s_path.c_str());
-        return;
+        return false;
     }
     fprintf(f, "# Red Two settings (also editable in game: F1 or the controller's Back/Select button)\n");
     fprintf(f, "# your Rogue Leader disc image (chosen in the launcher); empty: one next to Red Two, else it asks\n");
     fprintf(f, "disc_path=%s\n", s.discPath.c_str());
+    fprintf(f, "# other games' files for mods (launcher GAME > Game paths): your Rebel Strike disc image, your Rogue Squadron 3D folder\n");
+    fprintf(f, "rs_disc_path=%s\n", s.rsDiscPath.c_str());
+    fprintf(f, "rs1_folder=%s\n", s.rs1Folder.c_str());
     fprintf(f, "# the launcher (these settings before the game starts); 0: straight into the game\n");
     fprintf(f, "launcher=%d\n", s.launcher);
     fprintf(f, "fullscreen=%d\n", s.fullscreen);
+    fprintf(f, "# the window's size at start: 0 default (4:3), 1 1280x720, 2 1600x900, 3 1920x1080, 4 2560x1440, 5 3840x2160\n");
+    fprintf(f, "window_size=%d\n", int(s.windowSize));
     fprintf(f, "# 0 window size, 1 480p, 2 960p, 3 1440p, 4 2160p (4K)\n");
     fprintf(f, "resolution=%d\n", int(s.resolution));
     fprintf(f, "# multisample anti-aliasing: 1 off, 4 (4x); from the next start\n");
     fprintf(f, "msaa=%d\n", s.msaa);
     fprintf(f, "# anisotropic filtering forced on: 1 off (the game's own), 2, 4, 8, 16\n");
     fprintf(f, "anisotropy=%d\n", s.anisotropy);
-    fprintf(f, "# 0 4:3, 1 16:9, 2 16:10, 3 21:9, 5 match the window (at most 21:9)\n");
-    fprintf(f, "aspect=%d\n", s.aspect == Aspect::Window ? 5 : int(s.aspect));
+    fprintf(f, "# 0 4:3, 1 16:9, 2 16:10, 3 21:9, 4 32:9, 6 48:9, 5 match the window (at most 52:9)\n");
+    fprintf(f, "aspect=%d\n", s.aspect == Aspect::Window ? 5 : s.aspect == Aspect::R48_9 ? 6 : int(s.aspect));
     fprintf(f, "fps=%d\n", s.fps);
     fprintf(f, "# frames shown in step with the display's refresh (no tearing, a little more input lag)\n");
     fprintf(f, "vsync=%d\n", s.vsync);
     fprintf(f, "show_fps=%d\n", s.showFps);
+    fprintf(f, "friendly_fire=%d\n", s.friendlyFire);
+    fprintf(f, "auto_aim=%d\n", s.autoAim);
+    fprintf(f, "fix_missile_targets=%d\n", s.fixMissileTargets);
+    fprintf(f, "fix_lava_splashes=%d\n", s.fixLavaSplashes);
+    fprintf(f, "fix_shadow_stripes=%d\n", s.fixShadowStripes);
+    fprintf(f, "fix_bolt_cutoff=%d\n", s.fixBoltCutoff);
+    fprintf(f, "fix_capital_aim=%d\n", s.fixCapitalAim);
+    fprintf(f, "fix_sound_menu=%d\n", s.fixSoundMenu);
     fprintf(f, "# a generic shader draws objects whose own shader is still compiling (no pop-in)\n");
     fprintf(f, "ubershaders=%d\n", s.ubershaders);
     fprintf(f, "# every shader this PC has seen compiled before the game starts (0: start at once, shaders compile in play)\n");
@@ -255,19 +354,43 @@ void save() {
     fprintf(f, "hud_edges=%d\n", s.hudEdges);
     fprintf(f, "tile_menus=%d\n", s.tileMenus);
     fprintf(f, "cinematic_bars=%d\n", s.cinemaBars);
+    fprintf(f, "# cutscenes fill the screen with black cinema bars top and bottom (wins over cinematic_bars)\n");
+    fprintf(f, "cinematic_bars_wide=%d\n", s.cinemaBarsWide);
     fprintf(f, "# the game's own dither pattern (made for 640x480: a grid at higher resolutions)\n");
     fprintf(f, "game_dither=%d\n", s.gameDither);
+    fprintf(f, "# two-player split screen: 0 vertical (side by side), 1 horizontal (top and bottom)\n");
+    fprintf(f, "split_screen=%d\n", s.splitScreen);
     fprintf(f, "# master volume 0..100\n");
     fprintf(f, "volume=%d\n", s.volume);
     fprintf(f, "background_audio=%d\n", s.backgroundAudio);
-    fprintf(f, "# ask GitHub for a newer release at start (the menu offers to install it)\n");
-    fprintf(f, "check_updates=%d\n", s.checkUpdates);
     fprintf(f, "# Discord Rich Presence: your Discord profile shows the mission (through the Discord app on this PC)\n");
     fprintf(f, "discord_presence=%d\n", s.discordPresence);
+    fprintf(f, "# online co-op: your name, your game in the list of open ones, a direct connection allowed, spectators allowed, an arrow at your partner's craft\n");
+    fprintf(f, "pilot_name=%s\n", s.coopName.c_str());
+    fprintf(f, "coop_listed=%d\n", s.coopListed);
+    fprintf(f, "coop_direct=%d\n", s.coopDirect);
+    fprintf(f, "coop_spectators=%d\n", s.coopSpectators);
+    fprintf(f, "coop_show_position=%d\n", s.coopShowPosition);
     fprintf(f, "# auto (the system's speaker setup), stereo (Pro Logic II matrix-encoded), 5.1 or 7.1\n");
     fprintf(f, "speakers=%s\n", speakersName(s.speakers));
     fprintf(f, "skip_logos=%d\n", s.skipLogos);
     fprintf(f, "skip_cutscenes=%d\n", s.skipCutscenes);
+    fprintf(f, "# skipping the hangar's launch also skips the mission's opening cutscene (0: only the launch)\n");
+    fprintf(f, "complete_skip=%d\n", s.completeSkip);
+    fprintf(f, "# the results screen's mission time (and medal) without the time cutscenes took (the game counts it)\n");
+    fprintf(f, "mission_time_no_cutscenes=%d\n", s.missionTimeNoCutscenes);
+    fprintf(f, "# the mission's time, kills, accuracy... against the next medal's: off, paused (the pause screen), always\n");
+    fprintf(f, "medal_progress=%s\n", medalProgressName(s.medalProgress));
+    fprintf(f, "# a cutscene starting lets the voice line being spoken finish (the game cuts it off)\n");
+    fprintf(f, "finish_voices=%d\n", s.finishVoices);
+    fprintf(f, "# missions that turn your craft back toward the objective once you are far from it (as on the GameCube)\n");
+    fprintf(f, "objective_pull=%d\n", s.objectivePull);
+    fprintf(f, "# a cutscene waits on its last frame until its voice line is done (the game cut some lines short)\n");
+    fprintf(f, "cutscene_voice_hold=%d\n", s.cutsceneVoiceHold);
+    fprintf(f, "gui_drag=%d\n", s.guiDrag);
+    fprintf(f, "# the level editor's compact windows and toolbars, in %% (75, 100, 125, 150)\n");
+    fprintf(f, "editor_ui=%d\n", s.editorUiPct);
+    fprintf(f, "language=%s\n", s.language.c_str());
     fprintf(f, "# disc reads at SSD speed rather than the GameCube drive's 3 MB/s (shorter loading)\n");
     fprintf(f, "fast_disc=%d\n", s.fastDisc);
     fprintf(f, "invincible=%d\n", s.invincible);
@@ -296,13 +419,34 @@ void save() {
     fprintf(f, "gyro=%d\n", int(s.gyroMode));
     fprintf(f, "# the triggers' clicks (full boost / brake) on LB / RB, the triggers analog only, Z on the right stick click\n");
     fprintf(f, "bumper_clicks=%d\n", s.bumperClicks);
+    fprintf(f, "# percent (%d-%d) of a trigger's range the half-press bindings (L / R TRIGGER HALF) give\n", kTriggerHalfMin,
+            kTriggerHalfMax);
+    fprintf(f, "trigger_half=%d\n", s.triggerHalf);
+    fprintf(f, "# R TRIGGER HALF's key tapped twice quickly: the full R trigger (click) while the second press is held\n");
+    fprintf(f, "half_double_tap=%d\n", s.halfDoubleTap);
     fprintf(f, "invert_y=%d\n", s.invertY);
+    fprintf(f, "# a GameCube controller in the menus: 1 = B goes back and X clears, 0 = by position like other controllers\n");
+    fprintf(f, "gc_menu_b_back=%d\n", s.gcMenuBBack);
+    fprintf(f, "# the game's menus read a controller's face buttons by their labels (A accepts, B goes back)\n");
+    fprintf(f, "menu_buttons=%d\n", s.menuButtons);
     fprintf(f, "# SDL gamepad button name: misc3 / misc4 the Steam Deck's left / right stick touch, paddle1-4 R4 L4 R5 L5\n");
     fprintf(f, "gyro_button=%s\n", s.gyroButton.c_str());
     fprintf(f, "# percent (%d-%d): turning (left / right) and pitch (up / down)\n", kGyroSpeedMin, kGyroSpeedMax);
     fprintf(f, "gyro_speed_x=%d\n", s.gyroSpeedX);
     fprintf(f, "gyro_speed_y=%d\n", s.gyroSpeedY);
     fprintf(f, "gyro_invert_y=%d\n", s.gyroInvertY);
+    fprintf(f, "# mouse aiming in flight (the pointer locked to the window): 0 off, 1 the mouse turns the craft, 2 it moves the crosshair; speed in percent\n");
+    fprintf(f, "mouse_aim=%d\n", int(s.mouseAim));
+    fprintf(f, "mouse_speed=%d\n", s.mouseSpeed);
+    fprintf(f, "mouse_invert_y=%d\n", s.mouseInvertY);
+    fprintf(f, "# what the mouse's buttons press while it aims: a, b, x, y, z, l, r, lhalf, rhalf, start, up, down, left, right or nothing\n");
+    for (int b = 0; b < int(std::size(kMouseButtonNames)); b++)
+        fprintf(f, "mouse_%s=%s\n", kMouseButtonNames[b], s.mouseButtons[b].c_str());
+    fprintf(f, "# mouse flying: off / stick (a cursor = the stick) / move (movement = turning) / aim (the craft follows the aim, lasers fire at it); percent %d-%d\n",
+            kMouseSensitivityMin, kMouseSensitivityMax);
+    fprintf(f, "mouse_mode=%s\n", mouseModeName(s.mouseMode));
+    fprintf(f, "mouse_sensitivity=%d\n", s.mouseSensitivity);
+    fprintf(f, "mouse_follow=%d\n", s.mouseFollow);
     fprintf(f, "# RetroAchievements (softcore): the account and its login token (not the password)\n");
     fprintf(f, "achievements=%d\n", s.achievements);
     fprintf(f, "ra_user=%s\n", s.raUser.c_str());
@@ -315,7 +459,12 @@ void save() {
         fprintf(f, "hotkey_%s_pad=%s\n", kHotkeyNames[a], s.hotkeyPad[a].c_str());
         fprintf(f, "hotkey_%s_keys=%s\n", kHotkeyNames[a], s.hotkeyKeys[a].c_str());
     }
-    fclose(f);
+    {
+        std::lock_guard lk(s_extraMu);
+        if (!s.extra.empty()) fprintf(f, "# other settings (the program's optional parts, other versions)\n");
+        for (const auto& [k, v] : s.extra) fprintf(f, "%s=%s\n", k.c_str(), v.c_str());
+    }
+    return fclose(f) == 0;
 }
 
 const char* hotkeyDefault(int action, bool pad) {
@@ -331,7 +480,32 @@ const char* resolutionName(Resolution r) {
     case Resolution::X2: return "960p (2x)";
     case Resolution::X3: return "1440p (3x)";
     case Resolution::X4K: return "2160p (4K)";
+    case Resolution::X5K: return "2880p (5K)";
+    case Resolution::X8K: return "4320p (8K)";
     default: return "?";
+    }
+}
+
+const char* windowSizeName(WindowSize w) {
+    switch (w) {
+    case WindowSize::Default: return "Default (4:3)";
+    case WindowSize::W720: return "1280 x 720";
+    case WindowSize::W900: return "1600 x 900";
+    case WindowSize::W1080: return "1920 x 1080";
+    case WindowSize::W1440: return "2560 x 1440";
+    case WindowSize::W2160: return "3840 x 2160";
+    default: return "?";
+    }
+}
+
+bool windowSizePixels(WindowSize w, int& width, int& height) {
+    switch (w) {
+    case WindowSize::W720: width = 1280, height = 720; return true;
+    case WindowSize::W900: width = 1600, height = 900; return true;
+    case WindowSize::W1080: width = 1920, height = 1080; return true;
+    case WindowSize::W1440: width = 2560, height = 1440; return true;
+    case WindowSize::W2160: width = 3840, height = 2160; return true;
+    default: return false;
     }
 }
 
@@ -341,6 +515,8 @@ const char* aspectName(Aspect a) {
     case Aspect::R16_9: return "16:9 widescreen";
     case Aspect::R16_10: return "16:10";
     case Aspect::R21_9: return "21:9 ultrawide";
+    case Aspect::R32_9: return "32:9 super ultrawide";
+    case Aspect::R48_9: return "48:9 three screens";
     case Aspect::Window: return "Match window";
     default: return "?";
     }
@@ -353,6 +529,15 @@ const char* buttonPromptsName(ButtonPrompts p) {
     case ButtonPrompts::Switch: return "switch";
     case ButtonPrompts::GameCube: return "gamecube";
     default: return "auto";
+    }
+}
+
+const char* mouseModeName(MouseMode m) {
+    switch (m) {
+    case MouseMode::Stick: return "stick";
+    case MouseMode::Move: return "move";
+    case MouseMode::Aim: return "aim";
+    default: return "off";
     }
 }
 
@@ -373,6 +558,14 @@ const char* speakersName(Speakers s) {
     }
 }
 
+const char* medalProgressName(MedalProgress m) {
+    switch (m) {
+    case MedalProgress::Paused: return "paused";
+    case MedalProgress::Always: return "always";
+    default: return "off";
+    }
+}
+
 const char* gyroModeName(GyroMode m) {
     switch (m) {
     case GyroMode::Off: return "Off";
@@ -390,6 +583,8 @@ float resolutionScale(Resolution r) {
     case Resolution::X2: return 2.f;
     case Resolution::X3: return 3.f;
     case Resolution::X4K: return 4.5f;  // 480 * 4.5 = 2160 lines
+    case Resolution::X5K: return 6.f;   // 2880 lines (supersampling: issue #87)
+    case Resolution::X8K: return 9.f;   // 4320 lines
     default: return 0.f;
     }
 }
@@ -399,6 +594,8 @@ float aspectValue(Aspect a) {
     case Aspect::R16_9: return 16.f / 9.f;
     case Aspect::R16_10: return 16.f / 10.f;
     case Aspect::R21_9: return 64.f / 27.f;  // 2560x1080 / 3440x1440 class panels
+    case Aspect::R32_9: return 32.f / 9.f;   // 5120x1440 / 3840x1080
+    case Aspect::R48_9: return 48.f / 9.f;   // 5760x1080: three 16:9 screens
     case Aspect::Window: return -1.f;
     default: return 4.f / 3.f;  // the game's own aspect, pillarboxed in a wider window
     }

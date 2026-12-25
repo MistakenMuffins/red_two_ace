@@ -1,0 +1,18 @@
+diff --git a/lib/webgpu/gpu.cpp b/lib/webgpu/gpu.cpp
+--- a/lib/webgpu/gpu.cpp
++++ b/lib/webgpu/gpu.cpp
+@@ -924,6 +924,14 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+         }
+         requiredFeatures.push_back(feature);
+       }
++#ifdef WEBGPU_DAWN
++      // patch 0043: Dawn's device lock. The game thread, the GX FIFO processor and the render worker all call
++      // into the device (textures, bind groups, queue writes); without it Dawn is not thread-safe, and with
++      // skip_validation a clash crashed (tex_copy_conv CreateBindGroup) or hung the boot.
++      if (feature == wgpu::FeatureName::ImplicitDeviceSynchronization) {
++        requiredFeatures.push_back(feature);
++      }
++#endif
+ #ifdef TRACY_ENABLE
+       if (feature == wgpu::FeatureName::TimestampQuery) {
+         requiredFeatures.push_back(feature);

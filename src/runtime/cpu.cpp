@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "runtime.h"
+#include "gen.h"
 #include "table.h"
 #include "hw/gx_fifo.h"
 #include <string>
@@ -15,6 +16,7 @@
 namespace rt {
 
 bool g_trace = false;
+void (*g_callHook)(Ctx& c, u32 addr) = nullptr;  // every guest function entry while g_trace (a developer tool's)
 volatile u32 g_irqPending = 0;
 
 // ---------------------------------------------------------------------------------------
@@ -29,8 +31,104 @@ std::vector<Region> s_regions;
 std::vector<std::pair<u32, GuestFn>> s_orig;
 }  // namespace
 
+const RegionCode* g_region = nullptr;
+
+// Two builds: the USA's, and a later one all the others share, with its data sized by the disc's
+// language. The French, German and Spanish discs have their own voices; the Italian one has the
+// European disc's (English) with Italian text.
+const ReleaseInfo kReleases[7] = {
+    {"GSWE64", "USA", "USA", false, nullptr},    {"GSWP64", "Europe", "EUR", true, "British English"},
+    {"GSWF64", "France", "EUR", true, "French"}, {"GSWD64", "Germany", "EUR", true, "German"},
+    {"GSWI64", "Italy", "EUR", true, "Italian"}, {"GSWS64", "Spain", "EUR", true, "Spanish"},
+    {"GSWJ13", "Japan", "JAP", false, "Japanese"},
+};
+
+const ReleaseInfo* releaseInfo(const std::string& gameId) {
+    for (const ReleaseInfo& r : kReleases)
+        if (gameId == r.id) return &r;
+    return nullptr;
+}
+
+const RegionCode* findRegion(const std::string& gameId) {
+    for (const RegionCode* const* r = g_regions; *r; r++)
+        if (gameId == (*r)->id) return *r;
+    return nullptr;
+}
+
+void selectRegion(const RegionCode* r) {
+    if (g_region) fatal("selectRegion: %s is running already", g_region->id);
+    g_region = r;
+    tableInit();
+    logf("boot", "release: %s (%s), %u recompiled functions, %u addresses translated", regionName(r->id), r->id, r->funcCount,
+         r->addrCount);
+}
+
+const char* regionId() { return g_region ? g_region->id : ""; }
+bool regionUsa() { return g_region && !strcmp(g_region->id, "GSWE64"); }
+bool regionPal() {
+    const ReleaseInfo* r = releaseInfo(regionId());
+    return r && r->pal;
+}
+
+// The game object (the top-level loop's r31): the start of the game's bss, which each disc's data
+// moves (the European disc's 0x7FDE9000, the Spanish 0x7FDF1000, ...). In the later build (every
+// disc but the USA one) its fields from +0x22C on sit 4 bytes later than the USA's: the text
+// language was added there.
+u32 regionGameObject() { return GA(0x7FDE8000u); }
+
+const char* regionName(const std::string& gameId) {
+    const ReleaseInfo* r = releaseInfo(gameId);
+    return r ? r->name : "";
+}
+
+std::string regionList() {
+    std::string s;
+    for (const RegionCode* const* r = g_regions; *r; r++) {
+        if (!s.empty()) s += r[1] ? ", " : " or ";
+        s += std::string(regionName((*r)->id)) + " (" + (*r)->id + ")";
+    }
+    return s;
+}
+
+bool regionAddrKnown(u32 usa, u32* here) {
+    if (!g_region) fatal("game address %08X asked for before the release is known", usa);
+    if (!g_region->addrCount) {  // the USA release
+        if (here) *here = usa;
+        return true;
+    }
+    const AddrPair* b = g_region->addrMap;
+    const AddrPair* e = b + g_region->addrCount;
+    const AddrPair* it = std::lower_bound(b, e, usa, [](const AddrPair& p, u32 a) { return p.usa < a; });
+    if (it == e || it->usa != usa) return false;
+    if (here) *here = it->here;
+    return true;
+}
+
+u32 regionAddr(u32 usa) {
+    u32 v;
+    if (!regionAddrKnown(usa, &v))
+        fatal("%s: no counterpart of the USA address %08X (config/%s/addrmap.txt, tools/region_match.py)", g_region->id, usa,
+              g_region->id);
+    return v;
+}
+
+bool inGameCode(u32 a) {
+    if (!g_region) return false;
+    for (const CodeRange* r = g_region->code; r->end; r++)
+        if (a >= r->start && a < r->end) return true;
+    return false;
+}
+
+GuestFn origFn(const char* hleName) {
+    if (!g_region) fatal("hook %s called before the release is known", hleName);
+    for (const HleOrig* h = g_region->hleOrig; h->name; h++)
+        if (!strcmp(h->name, hleName)) return h->fn;
+    fatal("%s: no translated body for the hook %s", g_region->id, hleName);
+}
+
 void tableInit() {
-    std::vector<FuncEntry> all(g_funcTable, g_funcTable + g_funcCount);
+    if (!g_region) fatal("tableInit before selectRegion");
+    std::vector<FuncEntry> all(g_region->funcs, g_region->funcs + g_region->funcCount);
     std::sort(all.begin(), all.end(), [](auto& a, auto& b) { return a.addr < b.addr; });
     for (size_t i = 0; i < all.size();) {
         size_t j = i + 1;
@@ -43,8 +141,14 @@ void tableInit() {
         s_regions.push_back(std::move(r));
         i = j;
     }
-    for (const FuncEntry* e = g_origTable; e->fn; e++) s_orig.push_back({e->addr, e->fn});
+    for (const FuncEntry* e = g_region->orig; e->fn; e++) s_orig.push_back({e->addr, e->fn});
+    // the game's own code: calls through pointers look there first (gen.h callPtr)
+    for (Region& r : s_regions)
+        if (isVm(r.base) && r.end - r.base > g_callBytes) g_callTab = r.fns.data(), g_callBase = r.base, g_callBytes = r.end - r.base;
 }
+
+GuestFn* g_callTab = nullptr;
+u32 g_callBase = 0, g_callBytes = 0;
 
 GuestFn lookupFn(u32 addr) {
     for (auto& r : s_regions)
@@ -70,6 +174,25 @@ void dispatch(Ctx& c, u32 addr) {
     interpret(c, addr);
 }
 
+void strayJump(Ctx& c, u32 target, u32 pc) {
+    static int n = 0;
+    if (n++ < 16) logf("cpu", "jump table at %08X: %08X is not one of its targets; interpreted from there", pc, target);
+    dispatch(c, target);
+}
+
+// --- guest memory the recompiled code does not reach directly (gen.h) ---------------------------------
+u64 ldSlow(u32 a, int size) {
+    if (size == 8) return rd64(a);
+    if (size == 4) return rd32(a);
+    return size == 2 ? rd16(a) : rd8(a);
+}
+void stSlow(u32 a, u64 v, int size) {
+    if (size == 8) wr64(a, v);
+    else if (size == 4) wr32(a, u32(v));
+    else if (size == 2) wr16(a, u32(v));
+    else wr8(a, u32(v));
+}
+
 static u32 s_ring[64];
 static volatile u32 s_ringPos;
 static std::vector<u32> s_logFns;  // R2_LOGFN=addr,addr,...
@@ -81,6 +204,10 @@ static u32 s_watchValMinAddr = 0;
 bool g_watch = false;
 
 void debugInit() {
+#ifndef R2_STORE_WATCH
+    if (getenv("R2_WATCH") || getenv("R2_WATCH_VALUE") || getenv("R2_WATCH_PTR"))
+        logf("watch", "only the runtime's own writes are seen: this build's recompiled code does not report its stores (configure with -DR2_DEBUG_STORES=ON)");
+#endif
     if (const char* v = getenv("R2_LOGFN")) {  // addr[@lr],...: @lr logs only calls returning there
         for (const char* p = v; *p;) {
             s_logFns.push_back(u32(strtoul(p, const_cast<char**>(&p), 16)));
@@ -178,6 +305,7 @@ void traceEnter(Ctx& c, u32 addr) {
                 break;
             }
     }
+    if (g_callHook) [[unlikely]] g_callHook(c, addr);
 }
 void printTraceRing(FILE* f, int n) {
     const u32 pos = s_ringPos;
@@ -406,21 +534,22 @@ static inline s32 sext6(u32 v) { return (v & 0x20) ? s32(v | ~0x3Fu) : s32(v); }
 
 // GQR scale fields (6-bit signed exponents) -> 2^-e for loads, 2^e for stores. A table: ldexp
 // was a hot spot (psq_l runs for most float loads in the game's vector code).
-struct QuantScales {
-    float load[64], store[64];
-    QuantScales() {
-        for (u32 i = 0; i < 64; i++) {
-            load[i] = std::ldexp(1.0f, -sext6(i));
-            store[i] = std::ldexp(1.0f, sext6(i));
-        }
+QuantScales::QuantScales() {
+    for (u32 i = 0; i < 64; i++) {
+        load[i] = std::ldexp(1.0f, -sext6(i));
+        store[i] = std::ldexp(1.0f, sext6(i));
     }
-};
-static const QuantScales s_quant;
+}
+const QuantScales g_quant;
+
+void gqr0Changed(u32 v) {
+    fatal("GQR0 set to %08X: the recompiled code takes it for plain floats (gen.h setGqr0)", v);
+}
 
 void psqLoadQ(Ctx& c, u32 fd, u32 a, bool w, u32 gqr) {
     const u32 type = (gqr >> 16) & 7;
     double p0, p1 = 1.0;
-    const float scale = s_quant.load[(gqr >> 24) & 0x3F];
+    const float scale = g_quant.load[(gqr >> 24) & 0x3F];
     switch (type) {
     case 4:
         p0 = float(rd8(a)) * scale;
@@ -458,7 +587,7 @@ static T quantize(double v, float scale) {
 
 void psqStoreQ(Ctx& c, u32 fs, u32 a, bool w, u32 gqr) {
     const u32 type = gqr & 7;
-    const float scale = s_quant.store[(gqr >> 8) & 0x3F];
+    const float scale = g_quant.store[(gqr >> 8) & 0x3F];
     const double p0 = c.f[fs], p1 = c.ps1[fs];
     switch (type) {
     case 4:

@@ -1,0 +1,4 @@
+-- Hangar Bay (built-in, leveleditor\hangarbay; thread "Fix the Ship Editor mod", 2026-12-11): the bays are the
+-- folders in levels\ (level.json: a space host, "stage": "hangar", the copied room under "models", the "bay" spot and
+-- first camera). The engine (hangar_bay.cpp) holds the camera and the mouse while one is open; mods open one with
+-- hangarbay.open("mon_cal") and put their ship in it (LUA-API "Hangar bay"). Nothing to run here.

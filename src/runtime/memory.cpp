@@ -38,6 +38,7 @@
 
 #include <xxhash.h>
 
+#include "profiler.h"
 #include "runtime.h"
 #include "savestate.h"
 
@@ -50,6 +51,9 @@ static HANDLE s_mem1 = nullptr;
 static int s_mem1 = -1;  // memfd: MEM1, mapped twice (0x80000000 and 0xC0000000)
 #endif
 static u8* s_stacks = nullptr;
+#if R2_FASTMEM
+int mem1Fd() { return s_mem1; }
+#endif
 
 constexpr u64 kFixedGuestBase = 0x0000020000000000ull;  // 2 TiB: free in practice
 constexpr u64 kFixedStacks = 0x0000021000000000ull;
@@ -128,10 +132,11 @@ static unsigned long hostThreadId() { return (unsigned long)gettid(); }
 // inner loops set, so the paths that jump straight to the block use the caller's r31 (a stack
 // address): base + 0x800ABFB4 * 20, 14 MiB past the records (0x8230xxxx), about 30 s into the
 // mission. Such pages get committed (zero-filled) when first touched and the access goes on.
-// The heap extension (24-32 MiB, runtime.h) is mapped with MEM1: reads there give zeros too
-// until the game's heap overflows into it (on hardware it would have stopped then).
+// The heap extension (24-240 MiB, runtime.h) is mapped with MEM1: reads there give zeros too
+// until the game's heap overflows into it (on hardware it would have stopped then). That Hoth
+// read now lands in the extension: hle_FlockUpdate (hle_game.cpp) gives it an index in range.
 static bool pastMem1(u32 guest) {
-    return (guest >= 0x80000000u + kMem1Mapped && guest < 0x90000000u) || (guest >= 0xC0000000u + kMem1Mapped && guest < 0xC8000000u);
+    return (guest >= 0x80000000u + kMem1Mapped && guest < 0x90000000u) || (guest >= 0xC0000000u + kMem1Uncached && guest < 0xC8000000u);
 }
 
 static bool commitPastMem1(u32 guest, bool write) {
@@ -154,15 +159,81 @@ static bool commitPastMem1(u32 guest, bool write) {
     return true;
 }
 
+// The null page (play_mode.cpp: custom levels with no player craft). While it is on, the game's thread may touch
+// guest 0x0000-0xFFFF: reads through a null object pointer (the player's craft is 0 in an edit mode custom level,
+// and some code reads [0x7FDEFE14] + 0x384 and the like unchecked) give zeros instead of a fatal fault. Writes land
+// there too; nullPageFrame takes the page away once a frame, so the next touch maps it again, zeroed. Every
+// function that touched it is logged once (tag "nullpage") so it can get a proper guard.
+static std::atomic<bool> s_nullOn{false};
+static bool s_nullMapped = false;
+#ifdef _WIN32
+static bool s_nullReserved = false;  // (our own reservation: released, not just decommitted)
+#endif
+static u32 s_nullFns[64];
+static int s_nullFnCount = 0;
+
+static bool mapNullPage() {
+    if (s_nullMapped) return true;
+#ifdef _WIN32
+    if (VirtualAlloc(g_base, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) s_nullReserved = true;
+    else if (VirtualAlloc(g_base, 0x10000, MEM_COMMIT, PAGE_READWRITE)) s_nullReserved = false;
+    else return false;
+#else
+    if (mprotect(g_base, 0x10000, PROT_READ | PROT_WRITE) != 0) return false;
+#endif
+    s_nullMapped = true;
+    return true;
+}
+static void unmapNullPage() {
+    if (!s_nullMapped) return;
+#ifdef _WIN32
+    if (s_nullReserved) VirtualFree(g_base, 0, MEM_RELEASE);
+    else VirtualFree(g_base, 0x10000, MEM_DECOMMIT);
+#else
+    madvise(g_base, 0x10000, MADV_DONTNEED);  // (private anonymous: zero-filled when touched again)
+    mprotect(g_base, 0x10000, PROT_NONE);
+#endif
+    s_nullMapped = false;
+}
+static void noteNullTouch(u32 guest, bool write) {
+    const u32 fn = curCtx().curFn;
+    for (int i = 0; i < s_nullFnCount; i++)
+        if (s_nullFns[i] == fn) return;
+    if (s_nullFnCount >= 64) return;
+    s_nullFns[s_nullFnCount++] = fn;
+    logf("nullpage", "%s guest %08X in %s (no player craft: zeros, no fault)", write ? "write to" : "read of", guest, describeAddr(fn).c_str());
+}
+void nullPageSet(bool on) {
+    if (s_nullOn.exchange(on) == on) return;
+    if (!on) unmapNullPage();
+    logf("nullpage", "null page %s", on ? "on (custom level with no player craft)" : "off");
+}
+void nullPageFrame() {
+    if (s_nullOn.load()) unmapNullPage();
+}
+
 // A fault in guest memory: pages past MEM1 are committed, anything else is fatal (with the
 // guest's registers when it was the game's thread). False: not guest memory.
 static bool onGuestFault(u64 host, bool write, const void* at) {
     const u64 b = u64(g_base);
     if (!g_base || host < b || host >= b + 0x100000000ull) return false;
     const u32 guest = u32(host - b);
+#if R2_FASTMEM
+    if (isVm(guest) && onGuestThread()) {  // a VM page that is not mapped (vm.cpp)
+        vmFault(guest, write);
+        return true;
+    }
+#endif
     if (pastMem1(guest) && commitPastMem1(guest, write)) return true;
+    if (guest < 0x10000u && s_nullOn.load() && onGuestThread() && mapNullPage()) {  // (the null page, above)
+        noteNullTouch(guest, write);
+        return true;
+    }
     // Another host thread (Aurora's GX worker reading vertex arrays and textures, audio):
     // the guest's registers say nothing about it, its own call stack does.
+#ifdef _WIN32
+    if (prof::unwinding()) return false;  // (a stack sampler's walk: its __try ends it)
+#endif
     if (!onGuestThread()) {
         logf("fault", "host thread %lu %s guest address %08X at %p", hostThreadId(), write ? "wrote" : "read", guest, at);
         printHostStack(stderr, 0);
@@ -213,6 +284,59 @@ static bool faultWasWrite(const ucontext_t* uc) {
     return false;
 }
 #endif
+#if R2_FASTMEM
+// Recompiled code reads and writes guest memory without looking at the address, except where it can
+// be a hardware register: constants, and the SDK's own code (gen.h). Should the game's code reach
+// one through a pointer after all, the access faults here and is done by hand: the loads and
+// stores the compiler makes of a guest access are few (a byte, or a big-endian value with MOVBE).
+// Anything else stops the program with the function's address.
+static bool emulateIoAccess(ucontext_t& uc, u32 guest, bool write) {
+    static const int kReg[16] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
+                                 REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};
+    greg_t* g = uc.uc_mcontext.gregs;
+    const u8* const at = reinterpret_cast<const u8*>(g[REG_RIP]);
+    const u8* p = at;
+    bool w16 = false;
+    u8 rex = 0;
+    if (*p == 0x66) w16 = true, p++;
+    if ((*p & 0xF0) == 0x40) rex = *p++;
+    enum { Movbe, Load8, LoadS8, Store8, Store8Imm, None } k = None;
+    if (p[0] == 0x0F && p[1] == 0x38 && (p[2] == 0xF0 || p[2] == 0xF1) && !(rex & 8)) k = Movbe, p += 3;
+    else if (p[0] == 0x0F && p[1] == 0xB6) k = Load8, p += 2;
+    else if (p[0] == 0x0F && p[1] == 0xBE) k = LoadS8, p += 2;
+    else if (p[0] == 0x88) k = Store8, p += 1;
+    else if (p[0] == 0xC6) k = Store8Imm, p += 1;
+    static std::atomic<int> n{0};
+    if (n++ < 12)
+        logf("mem", "%s of hardware register %08X through a pointer in the game's code at %p%s", write ? "write" : "read", guest, (const void*)at,
+             k == None ? "" : " (done by hand)");
+    if (k == None) return false;
+    const u8 modrm = *p++;
+    const u32 reg = ((modrm >> 3) & 7) | ((rex & 4) << 1);
+    if ((modrm & 7) == 4) p++;  // SIB
+    if ((modrm >> 6) == 1) p += 1;
+    else if ((modrm >> 6) == 2 || ((modrm >> 6) == 0 && ((modrm & 7) == 5 || ((modrm & 7) == 4 && (p[-1] & 7) == 5)))) p += 4;
+    const auto byteReg = [&](u32 r) -> u8 {
+        if (!rex && r >= 4) return u8(g[kReg[r - 4]] >> 8);  // AH CH DH BH
+        return u8(g[kReg[r]]);
+    };
+    const int size = k == Movbe ? (w16 ? 2 : 4) : 1;
+    if (write) {
+        const u32 v = k == Movbe ? u32(g[kReg[reg]]) : k == Store8Imm ? *p++ : byteReg(reg);
+        g[REG_RIP] = greg_t(u64(p));
+        ioWrite(guest, size == 4 ? v : size == 2 ? v & 0xFFFF : v & 0xFF, size);
+    } else {
+        const u32 v = ioRead(guest, size);
+        u64& d = reinterpret_cast<u64&>(g[kReg[reg]]);
+        if (size == 2) d = (d & ~0xFFFFull) | (v & 0xFFFF);
+        else if (k == LoadS8) d = u32(s32(s8(v)));
+        else d = v;
+        g[REG_RIP] = greg_t(u64(p));
+    }
+    return true;
+}
+#endif
+
 static void onSegv(int sig, siginfo_t* si, void* ucv) {
     const auto* uc = static_cast<const ucontext_t*>(ucv);
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -225,6 +349,13 @@ static void onSegv(int sig, siginfo_t* si, void* ucv) {
     const bool write = (uc->uc_mcontext.gregs[REG_ERR] & 2) != 0;  // page fault error code: W
     const void* at = reinterpret_cast<const void*>(uc->uc_mcontext.gregs[REG_RIP]);
 #endif
+#if R2_FASTMEM
+    // a hardware register, reached through a pointer by code the recompiler took for the game's own
+    const u64 off = u64(si->si_addr) - u64(g_base);
+    if (g_base && off < 0x100000000ull && isIo(u32(off)) && onGuestThread() &&
+        emulateIoAccess(*static_cast<ucontext_t*>(ucv), u32(off), write))
+        return;
+#endif
     if (onGuestFault(u64(si->si_addr), write, at)) return;
     hostCrash(sig, si, ucv);
 }
@@ -233,10 +364,10 @@ static void onSegv(int sig, siginfo_t* si, void* ucv) {
 #ifdef _WIN32
 static bool mapAt(u8* base) {
     void* a = MapViewOfFileEx(s_mem1, FILE_MAP_ALL_ACCESS, 0, 0, kMem1Mapped, base + 0x80000000u);
-    void* b = MapViewOfFileEx(s_mem1, FILE_MAP_ALL_ACCESS, 0, 0, kMem1Mapped, base + 0xC0000000u);
+    void* b = MapViewOfFileEx(s_mem1, FILE_MAP_ALL_ACCESS, 0, 0, kMem1Uncached, base + 0xC0000000u);  // (runtime.h)
     // (0x7E000000-0x7FFFFFFF is translated by vm.cpp and never touched at g_base + a.)
     void* l = VirtualAlloc(base + kLockedCache, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    void* p = VirtualAlloc(base + kPortArena, kPortArenaSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    void* p = VirtualAlloc(base + kPortArena, kPortMapped, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (a && b && l && p) {
         g_base = base;
         return true;
@@ -303,11 +434,12 @@ bool memInit() {
 #endif
     u8* base = reserve(kFixedGuestBase, 0x100000000ull);
     if (!base) return false;
-    for (u32 at : {0x80000000u, 0xC0000000u})
-        if (mmap(base + at, kMem1Mapped, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, s_mem1, 0) == MAP_FAILED) return false;
+    if (mmap(base + 0x80000000u, kMem1Mapped, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, s_mem1, 0) == MAP_FAILED ||
+        mmap(base + 0xC0000000u, kMem1Uncached, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, s_mem1, 0) == MAP_FAILED)
+        return false;
     // (0x7E000000-0x7FFFFFFF is translated by vm.cpp and never touched at g_base + a.)
     if (mprotect(base + kLockedCache, 0x10000, PROT_READ | PROT_WRITE) != 0 ||
-        mprotect(base + kPortArena, kPortArenaSize, PROT_READ | PROT_WRITE) != 0)
+        mprotect(base + kPortArena, kPortMapped, PROT_READ | PROT_WRITE) != 0)
         return false;
     g_base = base;
     // the guest threads' stacks (made accessible per fiber, threads.cpp)
@@ -320,7 +452,8 @@ bool memInit() {
     s_haveGuestThread = true;
     struct sigaction sa{};
     sa.sa_sigaction = onSegv;
-    sa.sa_flags = SA_SIGINFO;
+    // (the game's pager runs in the handler, on the guest thread's own stack, and may fault itself)
+    sa.sa_flags = SA_SIGINFO | (R2_FASTMEM ? SA_NODEFER : 0);
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, nullptr);
     sigaction(SIGBUS, &sa, nullptr);
@@ -334,6 +467,22 @@ u8* physPtr(u32 phys, u32 len) {
     phys &= 0x3FFFFFFF;
     if (phys >= kMem1Mapped || len > kMem1Mapped - phys) return nullptr;
     return g_base + 0x80000000u + phys;
+}
+
+u8* hostReserve(u64 len) {
+#ifdef _WIN32
+    return static_cast<u8*>(VirtualAlloc(nullptr, size_t(len), MEM_RESERVE, PAGE_NOACCESS));
+#else
+    void* p = mmap(nullptr, size_t(len), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return p == MAP_FAILED ? nullptr : static_cast<u8*>(p);
+#endif
+}
+bool hostCommit(u8* p, u64 len) {
+#ifdef _WIN32
+    return VirtualAlloc(p, size_t(len), MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#else
+    return mprotect(p, size_t(len), PROT_READ | PROT_WRITE) == 0;
+#endif
 }
 
 // The exe's identity: its code. A state holds return addresses into it, so it loads only into
@@ -419,18 +568,37 @@ HostLayout hostLayout() {
 }
 #endif
 
+// MEM1, then only the heap extension's blocks in use (state version 6): the whole 232 MiB would
+// make every state that size before compression. Free parts of the extension keep what they
+// hold, as freed memory does on hardware.
 void memSaveState(state::Writer& w) {
     w.section("MEM1");
-    w.bytes(g_base + 0x80000000u, kMem1Mapped);  // with the heap extension
+    w.bytes(g_base + 0x80000000u, kMem1Size);
+    std::vector<std::pair<u32, u32>> cells;
+    heapExtCells(cells);
+    w.pod(u32(cells.size()));
+    for (const auto& [cell, size] : cells) {
+        w.pod(cell), w.pod(size);
+        w.bytes(g_base + cell, size);
+    }
     w.bytes(g_base + kLockedCache, kLockedCacheSize);
-    w.bytes(g_base + kPortArena, kPortArenaSize);
+    w.bytes(g_base + kPortArena, kPortMapped);
 }
 
 void memLoadState(state::Reader& r) {
     r.section("MEM1");
-    r.bytes(g_base + 0x80000000u, kMem1Mapped);
+    r.bytes(g_base + 0x80000000u, kMem1Size);
+    const u32 n = r.get<u32>();
+    for (u32 i = 0; i < n && r.ok; i++) {
+        const u32 cell = r.get<u32>(), size = r.get<u32>();
+        if (cell < 0x80000000u + kMem1Size || size > kGuestRamEnd - cell) {
+            r.ok = false;
+            break;
+        }
+        r.bytes(g_base + cell, size);
+    }
     r.bytes(g_base + kLockedCache, kLockedCacheSize);
-    r.bytes(g_base + kPortArena, kPortArenaSize);
+    r.bytes(g_base + kPortArena, kPortMapped);
 }
 
 }  // namespace rt

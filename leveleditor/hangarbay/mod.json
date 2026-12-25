@@ -1,0 +1,7 @@
+{
+  "name": "Hangar Bay",
+  "id": "hangarbay",
+  "version": "0.1.0",
+  "description": "The hangar bays: cleared-out copies of the game's ship-select hangars as screens of their own (engine: hangar_bay.cpp, Lua hangarbay.*). Each is a folder in levels\\. The Ship Editor opens the Mon Cal one; custom missions will pick their craft in one.",
+  "dependencies": []
+}

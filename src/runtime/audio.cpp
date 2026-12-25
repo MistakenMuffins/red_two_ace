@@ -32,8 +32,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string_view>
 #include <vector>
 
+#include "custom_sound.h"
+#include "ext.h"
 #include "hw/musyx_dsp.h"
 #include "runtime.h"
 #include "settings.h"
@@ -278,7 +281,28 @@ void compose(const u8* data, u32 frames, int channels, const s16* discrete, std:
     }
 }
 
+// the custom sound files playing (custom_sound.cpp), added onto a composed block's front pair
+void addCustom(std::vector<s16>& out, int channels, const std::vector<s16>& extra) {
+    for (size_t i = 0; i < extra.size() / 2 && i * size_t(channels) + 1 < out.size(); i++)
+        for (int k = 0; k < 2; k++) {
+            s16& o = out[i * size_t(channels) + size_t(k)];
+            o = s16(std::clamp(int(o) + int(extra[2 * i + size_t(k)]), -32768, 32767));
+        }
+}
+
 void push(const u8* data, u32 frames, u32 rate) {
+    // the sonic mine's silence (csound::duck): the game's own sound scaled down (big-endian 16-bit stereo); the
+    // custom sound files mixed in below are not
+    if (const float g = csound::duckGain(); g < 1.f) {
+        static std::vector<u8> ducked;
+        ducked.assign(data, data + size_t(frames) * 4);
+        for (size_t i = 0; i + 1 < ducked.size(); i += 2) {
+            const int v = int(std::lround(double(s16(ducked[i] << 8 | ducked[i + 1])) * g));
+            const u16 w = u16(s16(std::clamp(v, -32768, 32767)));
+            ducked[i] = u8(w >> 8), ducked[i + 1] = u8(w);
+        }
+        data = ducked.data();
+    }
     int peak = 0;
     for (u32 i = 0; i < frames * 2; i++) peak = std::max(peak, std::abs(int(s16(data[2 * i] << 8 | data[2 * i + 1]))));
     s_perfBlocks++;
@@ -286,16 +310,26 @@ void push(const u8* data, u32 frames, u32 rate) {
     if (s_dump && !s_dumpChannels) s_dumpChannels = outputChannels();
     const s16* discrete =
         (s_stream && s_channels > 2) || s_dumpChannels > 2 ? musyxDiscreteBlock(data, frames) : nullptr;
-    static std::vector<s16> buf;
+    static std::vector<s16> buf, extra;
+    const bool custom = csound::mix(extra, frames, rate);
     if (s_dump) {
         if (!s_dumpRate) s_dumpRate = rate;
         compose(data, frames, s_dumpChannels, discrete, buf);
+        if (custom) addCustom(buf, s_dumpChannels, extra);
         fwrite(buf.data(), 2, buf.size(), s_dump);
         s_dumpBytes += u32(buf.size() * 2);
         writeWavHeader();
     }
+    // a tool takes the stereo mix as the speakers get it (ext::audioMix; a video render's sound)
+    if (ext::mixWanted()) {
+        static std::vector<s16> lr;
+        compose(data, frames, 2, nullptr, lr);
+        if (custom) addCustom(lr, 2, extra);
+        ext::audioMix(lr.data(), frames, rate);
+    }
     if (!s_stream) return;
     compose(data, frames, s_channels, discrete, buf);
+    if (custom) addCustom(buf, s_channels, extra);
     const int bytes = int(buf.size() * 2);
     if (rate != s_rate) {
         const SDL_AudioSpec spec{SDL_AUDIO_S16, s_channels, int(rate)};
